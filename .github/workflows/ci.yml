@@ -33,6 +33,7 @@ jobs:
           path: |
             target/release/animashund.exe
             target/release/animashun.exe
+            wallpapers/samples
 
   linux:
     # The core logic and CLI are platform independent; keep them that way.
