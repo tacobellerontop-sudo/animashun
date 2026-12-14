@@ -4,6 +4,7 @@
 //! implements [`Animated`]: the render thread calls [`Animated::tick`] when
 //! the previous call said the next frame is due, and nothing in between.
 
+pub mod animated_image;
 pub mod shader;
 pub mod still;
 pub mod video;
@@ -32,6 +33,10 @@ pub fn open(wp: &Wallpaper, presenter: &mut Presenter, render_scale: f32) -> Pla
     Ok(match wp.kind() {
         WallpaperKind::Video => Some(Box::new(video::Video::open(&wp.entry_path(), presenter)?)),
         WallpaperKind::Shader => Some(Box::new(shader::Shader::open(&wp.entry_path(), presenter, render_scale)?)),
-        _ => None,
+        // WebP and PNG may or may not be animated; the player checks.
+        WallpaperKind::AnimatedImage | WallpaperKind::Image => {
+            animated_image::AnimatedImage::open(&wp.entry_path())?.map(|a| Box::new(a) as Box<dyn Animated>)
+        }
+        WallpaperKind::Web => None,
     })
 }

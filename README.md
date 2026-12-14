@@ -13,16 +13,22 @@ The full plan, budgets and milestones are in the
 
 ## Status
 
-Milestones M0 and M1 are in progress: the core skeleton, the pause engine
-and still-image wallpapers. Video (M2) and shader (M3) wallpapers come next.
+M1 to M4 are implemented. Each compiles and passes CI on Windows. Only
+still images have been confirmed on a real desktop so far.
 
 | Works now | Coming |
 | --- | --- |
-| Still images (PNG, JPEG, WebP, BMP; first frame of GIFs) | Video (M2), shaders (M3), animated GIFs (M4) |
-| One window per monitor behind the desktop icons | Span and duplicate modes (M4) |
-| Event-driven pause: fullscreen apps, covered desktop, lock, display off, remote desktop, battery saver, per-app rules | Resume cross-fade (M2) |
-| Deep sleep: GPU trim and working-set trim | Settings app (M5) |
-| Tray icon, CLI, TOML config | Installer (M6) |
+| Still images (PNG, JPEG, WebP, BMP) | Span and duplicate multi-monitor modes |
+| Video (MP4, WebM, MOV, ...) with Media Foundation hardware decoding | Resume cross-fade |
+| Shaders: Shadertoy-style GLSL, WGSL or HLSL, rendered at reduced scale | Shader mouse input, `iChannel` textures |
+| Animated GIF, APNG and animated WebP | Settings app (M5) |
+| One window per monitor behind the desktop icons | Installer (M6) |
+| Event-driven pause: fullscreen apps, covered desktop, lock, display off, remote desktop, battery saver, per-app rules | Web wallpapers (v1.1) |
+| Deep sleep: decoders and GPU memory released, working set trimmed | |
+| Tray icon, CLI, TOML config | |
+
+Try the samples: `animashun set wallpapers\samples\plasma` (shader),
+`...\ripples` (GIF) or `...\dusk` (still image).
 
 ## Use
 
