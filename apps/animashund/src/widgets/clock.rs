@@ -122,7 +122,7 @@ fn rasterize(lines: &[Line], right_align: bool, opacity: f32) -> Option<(Vec<u8>
         let (w, h) = (width as usize, height as usize);
         let src = std::slice::from_raw_parts(bits as *const u8, w * h * 4);
         // White text on black: brightness is coverage.
-        let mask: Vec<f32> = src.chunks_exact(4).map(|p| p[0].max(p[1]).max(p[2]) as f32 / 255.0).collect();
+        let mask: Vec<f32> = src.as_chunks::<4>().0.iter().map(|p| p[0].max(p[1]).max(p[2]) as f32 / 255.0).collect();
 
         SelectObject(dc, old_bitmap);
         let _ = DeleteObject(HGDIOBJ(bitmap.0));
