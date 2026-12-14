@@ -30,16 +30,17 @@ jobs:
           $size = (Get-Item target/release/animashund.exe).Length
           "animashund.exe: {0:N0} bytes ({1:N2} MB)" -f $size, ($size / 1MB) | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
           if ($size -gt 3MB) { Write-Error "animashund.exe is over the 3 MB budget"; exit 1 }
-      - name: Package
+      - name: Package and build the installer
         shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force dist/wallpapers | Out-Null
-          Copy-Item target/release/animashund.exe, target/release/animashun.exe, target/release/animashun-ui.exe dist/
-          Copy-Item -Recurse wallpapers/samples dist/wallpapers/samples
+        run: installer/package.ps1 -Version 0.0.0-ci
       - uses: actions/upload-artifact@v4
         with:
           name: animashun-windows
           path: dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: animashun-installer
+          path: installer/Output/*.exe
 
   linux:
     # The core logic and CLI are platform independent; keep them that way.
