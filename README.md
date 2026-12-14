@@ -13,8 +13,9 @@ The full plan, budgets and milestones are in the
 
 ## Status
 
-M1 to M5 are implemented. Each compiles and passes CI on Windows. Only
-still images have been confirmed on a real desktop so far.
+M1 to M5 are implemented, plus a clock widget, music visualisers and
+previews in settings. Each compiles and passes CI on Windows. Still
+images and two animated kinds have been confirmed on a real desktop.
 
 | Works now | Coming |
 | --- | --- |
@@ -25,10 +26,13 @@ still images have been confirmed on a real desktop so far.
 | One window per monitor behind the desktop icons | Installer (M6) |
 | Event-driven pause: fullscreen apps, covered desktop, lock, display off, remote desktop, battery saver, per-app rules | Web wallpapers (v1.1) |
 | Deep sleep: decoders and GPU memory released, working set trimmed | |
-| Tray icon, CLI, TOML config, settings app (tray → Settings…) | |
+| Tray icon, CLI, TOML config, settings app (tray → Settings…) with thumbnail previews | |
+| Music visualisers: shaders that react to what your speakers play | |
+| Clock and date widget over any wallpaper, redrawn once a minute | |
 
 Try the samples: `animashun set wallpapers\samples\plasma` (shader),
-`...\ripples` (GIF) or `...\dusk` (still image).
+`...\equalizer` (music visualiser), `...\ripples` (GIF) or `...\dusk`
+(still image).
 
 ## Use
 
@@ -58,6 +62,14 @@ display_mode = "per-display"   # or "all"
 on_battery = "halve-fps"        # "ignore" | "halve-fps" | "pause"
 pause_on_battery_saver = true
 pause_on_remote_session = true
+
+[widgets.clock]
+enabled = true
+hour_24 = true
+show_date = true
+position = "top-right"          # top-left | top-right | bottom-left | bottom-right | center
+scale = 1.0
+opacity = 0.9
 
 [[pause.app_rules]]
 process = "obs64.exe"
