@@ -1,22 +1,35 @@
 //! Direct3D 11 presenter.
 //!
-//! One [`Presenter`] owns a flip-model swap chain for one wallpaper window.
-//! M1 only needs two operations, both of which present exactly once:
-//! fill with a colour, or upload a frame of pixels already scaled to the
-//! window size. Pixels go straight into the back buffer with
-//! `UpdateSubresource`, so there is no intermediate texture and no shader.
-//! DWM keeps showing the last presented frame afterwards, at zero cost to
-//! us. Video and shader players (M2, M3) add a render path on top.
+//! One [`Presenter`] owns a device and a flip-model swap chain for one
+//! wallpaper window. Players draw through it:
+//!
+//! - still frames: [`Presenter::present_rgba`] uploads straight into the
+//!   back buffer once, with no shader and no intermediate texture;
+//! - textures: [`Presenter::draw_texture`] (GIF frames, shader output)
+//!   and [`Presenter::draw_nv12`] (decoded video) draw a single
+//!   full-screen triangle with a "cover" fit.
+//!
+//! Every draw is followed by exactly one `Present`, and nothing is drawn
+//! unless a player has a new frame. DWM keeps showing the last frame.
 #![cfg(windows)]
 
+pub mod shaders;
+mod textures;
+
+pub use textures::{Nv12Texture, RenderTarget, Texture};
+
+use animashun_core::geom::cover_uv;
 use windows::Win32::Foundation::{HMODULE, HWND};
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_10_1,
-    D3D_FEATURE_LEVEL_11_0,
+    D3D_FEATURE_LEVEL_11_0, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
 };
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext,
-    ID3D11RenderTargetView, ID3D11Texture2D,
+    D3D11_BIND_CONSTANT_BUFFER, D3D11_BUFFER_DESC, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_FLAG,
+    D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_SAMPLER_DESC, D3D11_SDK_VERSION,
+    D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_USAGE_DEFAULT, D3D11_VIEWPORT, D3D11CreateDevice, ID3D11Buffer, ID3D11Device,
+    ID3D11DeviceContext, ID3D11Multithread, ID3D11PixelShader, ID3D11RenderTargetView, ID3D11SamplerState,
+    ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11VertexShader,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_IGNORE, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
@@ -26,13 +39,32 @@ use windows::Win32::Graphics::Dxgi::{
     DXGI_SWAP_EFFECT_FLIP_DISCARD, DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIDevice, IDXGIDevice3, IDXGIFactory2,
     IDXGISwapChain1,
 };
-use windows::core::{Interface, Result};
+use windows::core::{Error, HRESULT, Interface, Result};
 
-/// Size of a presented frame in pixels.
+/// Size of a surface in pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Size {
     pub width: u32,
     pub height: u32,
+}
+
+impl Size {
+    pub fn scaled(self, scale: f32) -> Size {
+        Size {
+            width: ((self.width as f32 * scale).round() as u32).max(1),
+            height: ((self.height as f32 * scale).round() as u32).max(1),
+        }
+    }
+}
+
+/// Shaders and states shared by all texture draws, created on first use
+/// so a still-image presenter never builds them.
+struct Pipeline {
+    vs: ID3D11VertexShader,
+    ps_blit: ID3D11PixelShader,
+    ps_nv12: ID3D11PixelShader,
+    sampler: ID3D11SamplerState,
+    constants: ID3D11Buffer,
 }
 
 pub struct Presenter {
@@ -40,9 +72,14 @@ pub struct Presenter {
     context: ID3D11DeviceContext,
     swap_chain: IDXGISwapChain1,
     size: Size,
+    rtv: Option<ID3D11RenderTargetView>,
+    pipeline: Option<Pipeline>,
 }
 
-fn create_device(driver: D3D_DRIVER_TYPE) -> Result<(ID3D11Device, ID3D11DeviceContext)> {
+fn create_device(
+    driver: D3D_DRIVER_TYPE,
+    flags: D3D11_CREATE_DEVICE_FLAG,
+) -> Result<(ID3D11Device, ID3D11DeviceContext)> {
     let levels = [D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0];
     let mut device = None;
     let mut context = None;
@@ -51,7 +88,7 @@ fn create_device(driver: D3D_DRIVER_TYPE) -> Result<(ID3D11Device, ID3D11DeviceC
             None,
             driver,
             HMODULE::default(),
-            D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+            flags,
             Some(&levels),
             D3D11_SDK_VERSION,
             Some(&mut device),
@@ -59,15 +96,30 @@ fn create_device(driver: D3D_DRIVER_TYPE) -> Result<(ID3D11Device, ID3D11DeviceC
             Some(&mut context),
         )?;
     }
-    Ok((device.expect("device"), context.expect("context")))
+    match (device, context) {
+        (Some(d), Some(c)) => Ok((d, c)),
+        _ => Err(Error::from_hresult(HRESULT(0x887A0001u32 as i32))), // DXGI_ERROR_INVALID_CALL
+    }
+}
+
+/// Hardware device with video support, then without, then WARP.
+fn best_device() -> Result<(ID3D11Device, ID3D11DeviceContext)> {
+    let bgra = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+    create_device(D3D_DRIVER_TYPE_HARDWARE, bgra | D3D11_CREATE_DEVICE_VIDEO_SUPPORT)
+        .or_else(|_| create_device(D3D_DRIVER_TYPE_HARDWARE, bgra))
+        .or_else(|_| create_device(D3D_DRIVER_TYPE_WARP, bgra))
 }
 
 impl Presenter {
     /// Create a device and a two-buffer flip-discard swap chain for `hwnd`.
-    /// Falls back to the WARP software rasteriser if no GPU is usable.
     pub fn new(hwnd: HWND, size: Size) -> Result<Self> {
-        let (device, context) =
-            create_device(D3D_DRIVER_TYPE_HARDWARE).or_else(|_| create_device(D3D_DRIVER_TYPE_WARP))?;
+        let (device, context) = best_device()?;
+        // Media Foundation uses the device from its own threads.
+        if let Ok(mt) = device.cast::<ID3D11Multithread>() {
+            unsafe {
+                let _ = mt.SetMultithreadProtected(true);
+            }
+        }
         let factory: IDXGIFactory2 = unsafe { device.cast::<IDXGIDevice>()?.GetAdapter()?.GetParent()? };
         let desc = DXGI_SWAP_CHAIN_DESC1 {
             Width: size.width.max(1),
@@ -86,7 +138,15 @@ impl Presenter {
         unsafe {
             let _ = factory.MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
         }
-        Ok(Self { device, context, swap_chain, size })
+        Ok(Self { device, context, swap_chain, size, rtv: None, pipeline: None })
+    }
+
+    pub fn device(&self) -> &ID3D11Device {
+        &self.device
+    }
+
+    pub fn context(&self) -> &ID3D11DeviceContext {
+        &self.context
     }
 
     pub fn size(&self) -> Size {
@@ -98,6 +158,7 @@ impl Presenter {
         if size == self.size {
             return Ok(());
         }
+        self.rtv = None;
         unsafe {
             self.context.ClearState();
             self.swap_chain.ResizeBuffers(
@@ -116,17 +177,29 @@ impl Presenter {
         unsafe { self.swap_chain.GetBuffer(0) }
     }
 
-    /// Fill the window with one colour (linear RGBA, 0 to 1) and present.
-    pub fn present_color(&mut self, rgba: [f32; 4]) -> Result<()> {
-        let back = self.back_buffer()?;
-        let mut rtv: Option<ID3D11RenderTargetView> = None;
-        unsafe {
-            self.device.CreateRenderTargetView(&back, None, Some(&mut rtv))?;
-            if let Some(rtv) = &rtv {
-                self.context.ClearRenderTargetView(rtv, &rgba);
-            }
-            self.swap_chain.Present(1, DXGI_PRESENT(0)).ok()
+    /// With flip-model swap chains in D3D11, buffer 0 is always the current
+    /// back buffer, so one view can be kept until the next resize.
+    fn back_buffer_rtv(&mut self) -> Result<ID3D11RenderTargetView> {
+        if let Some(rtv) = &self.rtv {
+            return Ok(rtv.clone());
         }
+        let back = self.back_buffer()?;
+        let mut rtv = None;
+        unsafe { self.device.CreateRenderTargetView(&back, None, Some(&mut rtv))? };
+        let rtv = rtv.ok_or_else(|| Error::from_hresult(HRESULT(0x887A0001u32 as i32)))?;
+        self.rtv = Some(rtv.clone());
+        Ok(rtv)
+    }
+
+    fn present(&self) -> Result<()> {
+        unsafe { self.swap_chain.Present(1, DXGI_PRESENT(0)).ok() }
+    }
+
+    /// Fill the window with one colour (RGBA, 0 to 1) and present.
+    pub fn present_color(&mut self, rgba: [f32; 4]) -> Result<()> {
+        let rtv = self.back_buffer_rtv()?;
+        unsafe { self.context.ClearRenderTargetView(&rtv, &rgba) };
+        self.present()
     }
 
     /// Upload tightly packed RGBA8 pixels of exactly the swap chain's size
@@ -136,10 +209,153 @@ impl Presenter {
         let row_pitch = width * 4;
         assert_eq!(pixels.len(), (row_pitch * height) as usize, "frame size must match the swap chain");
         let back = self.back_buffer()?;
-        unsafe {
-            self.context.UpdateSubresource(&back, 0, None, pixels.as_ptr().cast(), row_pitch, 0);
-            self.swap_chain.Present(1, DXGI_PRESENT(0)).ok()
+        unsafe { self.context.UpdateSubresource(&back, 0, None, pixels.as_ptr().cast(), row_pitch, 0) };
+        self.present()
+    }
+
+    fn pipeline(&mut self) -> Result<&Pipeline> {
+        if self.pipeline.is_none() {
+            self.pipeline = Some(self.build_pipeline()?);
         }
+        Ok(self.pipeline.as_ref().expect("pipeline"))
+    }
+
+    fn build_pipeline(&self) -> Result<Pipeline> {
+        let fail = |e: String| Error::new(HRESULT(0x80004005u32 as i32), e);
+        let vs_code = shaders::compile(shaders::BUILTIN, "vs_main", "vs_4_0").map_err(fail)?;
+        let blit_code = shaders::compile(shaders::BUILTIN, "ps_blit", "ps_4_0").map_err(fail)?;
+        let nv12_code = shaders::compile(shaders::BUILTIN, "ps_nv12", "ps_4_0").map_err(fail)?;
+        let mut vs = None;
+        let mut ps_blit = None;
+        let mut ps_nv12 = None;
+        let mut sampler = None;
+        let mut constants = None;
+        unsafe {
+            self.device.CreateVertexShader(&vs_code, None, Some(&mut vs))?;
+            self.device.CreatePixelShader(&blit_code, None, Some(&mut ps_blit))?;
+            self.device.CreatePixelShader(&nv12_code, None, Some(&mut ps_nv12))?;
+            let sd = D3D11_SAMPLER_DESC {
+                Filter: D3D11_FILTER_MIN_MAG_MIP_LINEAR,
+                AddressU: D3D11_TEXTURE_ADDRESS_CLAMP,
+                AddressV: D3D11_TEXTURE_ADDRESS_CLAMP,
+                AddressW: D3D11_TEXTURE_ADDRESS_CLAMP,
+                MaxLOD: f32::MAX,
+                ..Default::default()
+            };
+            self.device.CreateSamplerState(&sd, Some(&mut sampler))?;
+            let bd = D3D11_BUFFER_DESC {
+                ByteWidth: 16,
+                Usage: D3D11_USAGE_DEFAULT,
+                BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
+                ..Default::default()
+            };
+            self.device.CreateBuffer(&bd, None, Some(&mut constants))?;
+        }
+        let missing = || Error::from_hresult(HRESULT(0x80004005u32 as i32));
+        Ok(Pipeline {
+            vs: vs.ok_or_else(missing)?,
+            ps_blit: ps_blit.ok_or_else(missing)?,
+            ps_nv12: ps_nv12.ok_or_else(missing)?,
+            sampler: sampler.ok_or_else(missing)?,
+            constants: constants.ok_or_else(missing)?,
+        })
+    }
+
+    /// Draw `views` with `ps` over the whole of `target`, mapping texture
+    /// coordinates through `uv_transform`. Does not present.
+    fn draw_fullscreen(
+        &mut self,
+        target: &ID3D11RenderTargetView,
+        target_size: Size,
+        ps: Option<&ID3D11PixelShader>,
+        views: &[Option<ID3D11ShaderResourceView>],
+        uv_transform: [f32; 4],
+    ) -> Result<()> {
+        let context = self.context.clone();
+        let p = self.pipeline()?;
+        let ps = ps.unwrap_or(&p.ps_blit);
+        unsafe {
+            context.UpdateSubresource(&p.constants, 0, None, uv_transform.as_ptr().cast(), 0, 0);
+            context.OMSetRenderTargets(Some(&[Some(target.clone())]), None);
+            context.RSSetViewports(Some(&[D3D11_VIEWPORT {
+                TopLeftX: 0.0,
+                TopLeftY: 0.0,
+                Width: target_size.width as f32,
+                Height: target_size.height as f32,
+                MinDepth: 0.0,
+                MaxDepth: 1.0,
+            }]));
+            context.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            context.IASetInputLayout(None);
+            context.VSSetShader(&p.vs, None);
+            context.PSSetShader(ps, None);
+            context.PSSetConstantBuffers(0, Some(&[Some(p.constants.clone())]));
+            context.PSSetSamplers(0, Some(&[Some(p.sampler.clone())]));
+            context.PSSetShaderResources(0, Some(views));
+            context.Draw(3, 0);
+            // Unbind so the next frame can write these textures again.
+            context.PSSetShaderResources(0, Some(&[None, None]));
+            context.OMSetRenderTargets(None, None);
+        }
+        Ok(())
+    }
+
+    /// Draw an RGBA texture with a cover fit and present.
+    pub fn draw_texture(&mut self, tex: &Texture) -> Result<()> {
+        let rtv = self.back_buffer_rtv()?;
+        let uv = cover_uv(tex.width, tex.height, self.size.width, self.size.height);
+        self.draw_fullscreen(&rtv, self.size, None, &[Some(tex.srv.clone())], uv)?;
+        self.present()
+    }
+
+    /// Draw a decoded NV12 video frame with a cover fit and present.
+    pub fn draw_nv12(&mut self, frame: &Nv12Texture) -> Result<()> {
+        let rtv = self.back_buffer_rtv()?;
+        let uv = cover_uv(frame.width, frame.height, self.size.width, self.size.height);
+        let ps = self.pipeline()?.ps_nv12.clone();
+        self.draw_fullscreen(&rtv, self.size, Some(&ps), &[Some(frame.luma.clone()), Some(frame.chroma.clone())], uv)?;
+        self.present()
+    }
+
+    /// Run a full-screen pixel shader into `target` (for shader wallpapers,
+    /// which render at a reduced scale). `bind` sets the shader's own
+    /// constant buffers after the shared pipeline is bound. Does not present.
+    pub fn render_shader(
+        &mut self,
+        target: &RenderTarget,
+        ps: &ID3D11PixelShader,
+        bind: impl FnOnce(&ID3D11DeviceContext),
+    ) -> Result<()> {
+        let context = self.context.clone();
+        let p = self.pipeline()?;
+        let vs = p.vs.clone();
+        unsafe {
+            context.OMSetRenderTargets(Some(&[Some(target.rtv.clone())]), None);
+            context.RSSetViewports(Some(&[D3D11_VIEWPORT {
+                TopLeftX: 0.0,
+                TopLeftY: 0.0,
+                Width: target.width as f32,
+                Height: target.height as f32,
+                MinDepth: 0.0,
+                MaxDepth: 1.0,
+            }]));
+            context.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            context.IASetInputLayout(None);
+            context.VSSetShader(&vs, None);
+            context.PSSetShader(ps, None);
+            bind(&context);
+            context.Draw(3, 0);
+            context.OMSetRenderTargets(None, None);
+        }
+        Ok(())
+    }
+
+    /// Stretch `source` over the whole window (it already has the window's
+    /// aspect ratio) and present.
+    pub fn present_target(&mut self, source: &RenderTarget) -> Result<()> {
+        let rtv = self.back_buffer_rtv()?;
+        self.draw_fullscreen(&rtv, self.size, None, &[Some(source.srv.clone())], [1.0, 1.0, 0.0, 0.0])?;
+        self.present()
     }
 
     /// Release the driver's temporary allocations. Call when going idle.

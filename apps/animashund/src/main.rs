@@ -16,6 +16,8 @@ mod log;
 #[cfg(windows)]
 mod paths;
 #[cfg(windows)]
+mod players;
+#[cfg(windows)]
 mod tray;
 #[cfg(windows)]
 mod worker;

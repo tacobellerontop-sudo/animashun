@@ -84,6 +84,25 @@ pub fn coverage(area: Rect, windows: &[Rect]) -> f32 {
     (covered as f64 / total as f64) as f32
 }
 
+/// Texture-coordinate transform that fills a `dst_w` x `dst_h` target
+/// with a `src_w` x `src_h` image, keeping its aspect ratio and cropping
+/// the overflow equally on both sides ("cover" fit). Returns
+/// `[scale_u, scale_v, offset_u, offset_v]`: `uv_src = uv_dst * scale + offset`.
+pub fn cover_uv(src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -> [f32; 4] {
+    if src_w == 0 || src_h == 0 || dst_w == 0 || dst_h == 0 {
+        return [1.0, 1.0, 0.0, 0.0];
+    }
+    let src_aspect = src_w as f32 / src_h as f32;
+    let dst_aspect = dst_w as f32 / dst_h as f32;
+    if src_aspect > dst_aspect {
+        let s = dst_aspect / src_aspect;
+        [s, 1.0, (1.0 - s) / 2.0, 0.0]
+    } else {
+        let s = src_aspect / dst_aspect;
+        [1.0, s, 0.0, (1.0 - s) / 2.0]
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -127,5 +146,25 @@ mod tests {
     fn partial_overlap_with_other_monitor_is_clipped() {
         let c = coverage(SCREEN, &[Rect::new(960, 0, 2880, 1080)]);
         assert!((c - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn cover_same_aspect_is_identity() {
+        assert_eq!(cover_uv(1280, 720, 1920, 1080), [1.0, 1.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn cover_crops_sides_of_wider_source() {
+        // 21:9-ish source on 16:9 screen: crop left and right.
+        let [su, sv, ou, ov] = cover_uv(2560, 1080, 1920, 1080);
+        assert!((su - 0.75).abs() < 1e-6 && sv == 1.0);
+        assert!((ou - 0.125).abs() < 1e-6 && ov == 0.0);
+    }
+
+    #[test]
+    fn cover_crops_top_and_bottom_of_taller_source() {
+        let [su, sv, ou, ov] = cover_uv(1080, 1080, 1920, 1080);
+        assert!(su == 1.0 && (sv - 0.5625).abs() < 1e-6);
+        assert!(ou == 0.0 && (ov - 0.21875).abs() < 1e-6);
     }
 }

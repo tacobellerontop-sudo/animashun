@@ -13,6 +13,7 @@ animashun-core.workspace = true
 [target.'cfg(windows)'.dependencies]
 animashun-platform-win.workspace = true
 animashun-render-d3d11.workspace = true
+animashun-player-video.workspace = true
 image = { workspace = true, features = ["gif", "bmp"] }
 tray-icon.workspace = true
 

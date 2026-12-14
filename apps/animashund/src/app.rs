@@ -226,11 +226,12 @@ fn load_wallpaper(path: Option<&std::path::Path>) -> Option<Wallpaper> {
 /// Kinds whose players are not built yet. Without a preview image they
 /// would only show a blank screen, so refuse them with a clear reason.
 fn not_playable_yet(wp: &Wallpaper) -> Option<String> {
+    if crate::worker::is_playable(wp.kind()) {
+        return None;
+    }
     let (what, milestone) = match wp.kind() {
-        WallpaperKind::Video => ("Video", "M2"),
-        WallpaperKind::Shader => ("Shader", "M3"),
         WallpaperKind::Web => ("Web", "v1.1"),
-        WallpaperKind::Image | WallpaperKind::AnimatedImage => return None,
+        _ => ("This kind of", "a later milestone"),
     };
     if wp.preview_path().is_some_and(|p| p.is_file()) {
         return None; // The preview is shown until the player exists.
@@ -274,7 +275,7 @@ impl App {
         window::place(hwnd, host.screen_to_client(monitor.bounds))?;
         let worker = Worker::spawn(&monitor.id, SendHwnd::new(hwnd), size_of_rect(monitor.bounds));
         let wallpaper = load_wallpaper(self.config.wallpapers.for_monitor(&monitor.id));
-        worker.send(Command::Show(wallpaper.clone()));
+        worker.send(Command::Show { wallpaper: wallpaper.clone(), render_scale: self.config.playback.render_scale });
         log!("monitor {} at {:?}", monitor.id, monitor.bounds);
         Ok(Screen { monitor, hwnd, worker, wallpaper, playback: Playback::Pause, reason: Reason::Visible })
     }
@@ -282,7 +283,10 @@ impl App {
     fn reload_wallpapers(&mut self) {
         for s in &mut self.screens {
             s.wallpaper = load_wallpaper(self.config.wallpapers.for_monitor(&s.monitor.id));
-            s.worker.send(Command::Show(s.wallpaper.clone()));
+            s.worker.send(Command::Show {
+                wallpaper: s.wallpaper.clone(),
+                render_scale: self.config.playback.render_scale,
+            });
         }
     }
 
