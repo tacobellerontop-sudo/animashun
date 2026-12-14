@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+      - run: cargo build --release --workspace
+      - name: Check binary size budget
+        shell: pwsh
+        run: |
+          $size = (Get-Item target/release/animashund.exe).Length
+          "animashund.exe: {0:N0} bytes ({1:N2} MB)" -f $size, ($size / 1MB) | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          if ($size -gt 3MB) { Write-Error "animashund.exe is over the 3 MB budget"; exit 1 }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: animashun-windows
+          path: |
+            target/release/animashund.exe
+            target/release/animashun.exe
+
+  linux:
+    # The core logic and CLI are platform independent; keep them that way.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace

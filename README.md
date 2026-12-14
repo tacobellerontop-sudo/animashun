@@ -1,0 +1,91 @@
+# Animashun
+
+A lightweight animated wallpaper engine for Windows, written in Rust.
+
+The core idea: **do no work nobody sees.** When the desktop is covered,
+locked, switched off or behind a fullscreen game, Animashun sleeps on a
+blocked OS wait, with no timers, no polling and no presents. When the
+desktop is visible it does the minimum per frame.
+
+The full plan, budgets and milestones are in the
+[project plan](https://claude.ai/artifact/MP74i7wkhrVsX3G3G7rwYJ), summarised in
+[docs/PLAN.md](docs/PLAN.md).
+
+## Status
+
+Milestones M0 and M1 are in progress: the core skeleton, the pause engine
+and still-image wallpapers. Video (M2) and shader (M3) wallpapers come next.
+
+| Works now | Coming |
+| --- | --- |
+| Still images (PNG, JPEG, WebP, BMP; first frame of GIFs) | Video (M2), shaders (M3), animated GIFs (M4) |
+| One window per monitor behind the desktop icons | Span and duplicate modes (M4) |
+| Event-driven pause: fullscreen apps, covered desktop, lock, display off, remote desktop, battery saver, per-app rules | Resume cross-fade (M2) |
+| Deep sleep: GPU trim and working-set trim | Settings app (M5) |
+| Tray icon, CLI, TOML config | Installer (M6) |
+
+## Use
+
+```text
+animashund.exe                       start the background process (tray icon)
+animashun set C:\walls\dusk          set a package folder or a single file
+animashun set C:\walls\sea.png --monitor \\.\DISPLAY2
+animashun status                     what each monitor is doing and why
+animashun pause | resume | reload | quit
+```
+
+Config lives in `%APPDATA%\animashun\config.toml` (tray → *Open config file*).
+The log is `%LOCALAPPDATA%\animashun\animashund.log`.
+
+```toml
+[playback]
+fps_cap = 30                # upper bound for animated wallpapers
+render_scale = 0.5          # shaders render at this scale, then upscale
+deep_sleep_after_secs = 30  # paused this long -> release GPU memory
+debounce_ms = 250
+
+[pause]
+pause_on_fullscreen = true
+pause_when_covered = true
+covered_threshold = 0.95
+display_mode = "per-display"   # or "all"
+on_battery = "halve-fps"        # "ignore" | "halve-fps" | "pause"
+pause_on_battery_saver = true
+pause_on_remote_session = true
+
+[[pause.app_rules]]
+process = "obs64.exe"
+action = "keep-playing"         # or "pause"
+```
+
+## Wallpaper packages
+
+A folder with a `wallpaper.toml` and its files. See
+[docs/manifest.md](docs/manifest.md) and `wallpapers/samples/`. A single
+file also works; its type comes from the extension.
+
+## Build
+
+```text
+cargo build --release
+```
+
+Windows 10 1903 or later. The core library and CLI also build and test on
+Linux (`cargo test --workspace`); the background process is Windows-only
+until Linux support lands after v1.
+
+## Layout
+
+| Path | What |
+| --- | --- |
+| `crates/core` | Config, manifests, pause policy, coverage maths, IPC messages. No OS code; fully unit-tested. |
+| `crates/platform-win` | Attach behind the desktop icons, monitors, WinEvent hooks, power and session signals |
+| `crates/render-d3d11` | Flip-model swap chain presenter |
+| `apps/animashund` | The always-on core process |
+| `apps/animashun` | The CLI |
+
+## Credits and license
+
+The architecture draws on ideas from [Lively Wallpaper](https://github.com/rocksdanister/lively)
+(GPL-3.0). No Lively code or assets are used. Animashun is dual-licensed
+under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
