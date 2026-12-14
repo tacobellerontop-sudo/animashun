@@ -28,6 +28,7 @@ images and two animated kinds have been confirmed on a real desktop.
 | Deep sleep: decoders and GPU memory released, working set trimmed | |
 | Tray icon, CLI, TOML config, settings app (tray → Settings…) with thumbnail previews | |
 | Music visualisers: shaders that react to what your speakers play | |
+| Visualiser widget over any wallpaper: bars, mirrored, dots or wave, with colours, size and sensitivity | |
 | Clock and date widget over any wallpaper, redrawn once a minute | |
 
 Try the samples: `animashun set wallpapers\samples\plasma` (shader),
@@ -71,6 +72,20 @@ show_date = true
 position = "top-right"          # top-left | top-right | bottom-left | bottom-right | center
 scale = 1.0
 opacity = 0.9
+
+[widgets.visualiser]
+enabled = false
+style = "bars"                  # bars | mirrored | dots | wave
+position = "bottom"             # bottom | center | top
+bars = 48
+height = 0.22                   # share of the screen
+width = 0.8
+color_low = [34, 211, 238]
+color_high = [217, 70, 239]
+rainbow = false
+opacity = 0.85
+sensitivity = 1.0
+bar_fill = 0.7
 
 [[pause.app_rules]]
 process = "obs64.exe"

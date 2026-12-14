@@ -282,6 +282,7 @@ impl App {
         let worker = Worker::spawn(&monitor.id, SendHwnd::new(hwnd), size_of_rect(monitor.bounds));
         let wallpaper = load_wallpaper(self.config.wallpapers.for_monitor(&monitor.id));
         worker.send(Command::Clock(self.clock_config()));
+        worker.send(Command::Visualiser(self.visualiser_config()));
         worker.send(Command::Show {
             wallpaper: wallpaper.clone().map(Box::new),
             render_scale: self.config.playback.render_scale,
@@ -295,10 +296,17 @@ impl App {
         c.enabled.then(|| c.clone())
     }
 
+    fn visualiser_config(&self) -> Option<animashun_core::config::VisualiserConfig> {
+        let v = &self.config.widgets.visualiser;
+        v.enabled.then(|| v.clone())
+    }
+
     fn reload_wallpapers(&mut self) {
         let clock = self.clock_config();
+        let vis = self.visualiser_config();
         for s in &mut self.screens {
             s.worker.send(Command::Clock(clock.clone()));
+            s.worker.send(Command::Visualiser(vis.clone()));
             s.wallpaper = load_wallpaper(self.config.wallpapers.for_monitor(&s.monitor.id));
             s.worker.send(Command::Show {
                 wallpaper: s.wallpaper.clone().map(Box::new),

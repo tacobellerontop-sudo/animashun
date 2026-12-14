@@ -101,6 +101,7 @@ dependencies = [
 name = "animashun-shader"
 version = "0.1.0"
 dependencies = [
+ "animashun-render-d3d11",
  "naga",
 ]
 

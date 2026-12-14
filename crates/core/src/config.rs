@@ -20,6 +20,74 @@ pub struct Config {
 #[serde(default, deny_unknown_fields)]
 pub struct Widgets {
     pub clock: ClockConfig,
+    pub visualiser: VisualiserConfig,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum VisualiserStyle {
+    /// Bars rising from the edge.
+    Bars,
+    /// Bars mirrored around the middle line.
+    Mirrored,
+    /// The waveform as a line.
+    Wave,
+    /// A dot at the top of each bar.
+    Dots,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Edge {
+    Bottom,
+    Top,
+    Center,
+}
+
+/// A music visualiser drawn over any wallpaper. Audio is captured only
+/// while it is enabled and the wallpaper is playing.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct VisualiserConfig {
+    pub enabled: bool,
+    pub style: VisualiserStyle,
+    pub position: Edge,
+    /// Number of bars, 8 to 128.
+    pub bars: u32,
+    /// Height as a fraction of the screen, 0.05 to 0.8.
+    pub height: f32,
+    /// Width as a fraction of the screen, 0.2 to 1.0, centred.
+    pub width: f32,
+    /// Bottom and top colours of the gradient, RGB.
+    pub color_low: [u8; 3],
+    pub color_high: [u8; 3],
+    /// Colour bars by position on a rainbow instead of the gradient.
+    pub rainbow: bool,
+    /// 0.1 to 1.0.
+    pub opacity: f32,
+    /// Gain on the audio, 0.25 to 4.0.
+    pub sensitivity: f32,
+    /// Bar thickness as a share of each slot, 0.1 to 1.0.
+    pub bar_fill: f32,
+}
+
+impl Default for VisualiserConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            style: VisualiserStyle::Bars,
+            position: Edge::Bottom,
+            bars: 48,
+            height: 0.22,
+            width: 0.8,
+            color_low: [34, 211, 238],
+            color_high: [217, 70, 239],
+            rainbow: false,
+            opacity: 0.85,
+            sensitivity: 1.0,
+            bar_fill: 0.7,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -223,6 +291,14 @@ impl Config {
         let c = &mut self.widgets.clock;
         c.scale = if c.scale.is_finite() { c.scale.clamp(0.5, 2.0) } else { 1.0 };
         c.opacity = if c.opacity.is_finite() { c.opacity.clamp(0.2, 1.0) } else { 0.9 };
+        let v = &mut self.widgets.visualiser;
+        let fix = |x: f32, lo: f32, hi: f32, d: f32| if x.is_finite() { x.clamp(lo, hi) } else { d };
+        v.bars = v.bars.clamp(8, 128);
+        v.height = fix(v.height, 0.05, 0.8, 0.22);
+        v.width = fix(v.width, 0.2, 1.0, 0.8);
+        v.opacity = fix(v.opacity, 0.1, 1.0, 0.85);
+        v.sensitivity = fix(v.sensitivity, 0.25, 4.0, 1.0);
+        v.bar_fill = fix(v.bar_fill, 0.1, 1.0, 0.7);
         let t = &mut self.pause.covered_threshold;
         *t = if t.is_finite() { t.clamp(0.5, 1.0) } else { 0.95 };
     }
@@ -231,6 +307,20 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn visualiser_config_parses_and_clamps() {
+        let cfg = Config::from_toml(
+            "[widgets.visualiser]\nenabled = true\nstyle = \"mirrored\"\nposition = \"top\"\nbars = 1000\ncolor_low = [1, 2, 3]\n",
+        )
+        .unwrap();
+        let v = &cfg.widgets.visualiser;
+        assert!(v.enabled);
+        assert_eq!(v.style, VisualiserStyle::Mirrored);
+        assert_eq!(v.position, Edge::Top);
+        assert_eq!(v.bars, 128);
+        assert_eq!(v.color_low, [1, 2, 3]);
+    }
 
     #[test]
     fn empty_file_gives_defaults() {

@@ -222,6 +222,13 @@ impl Animated for Shader {
         }
     }
 
+    fn redraw(&mut self, presenter: &mut Presenter) -> PlayerResult<()> {
+        if let Some(g) = &self.gpu {
+            presenter.present_target(&g.target)?;
+        }
+        Ok(())
+    }
+
     fn set_fps_cap(&mut self, fps: u32) {
         self.min_interval = Duration::from_secs(1) / fps.max(1);
     }

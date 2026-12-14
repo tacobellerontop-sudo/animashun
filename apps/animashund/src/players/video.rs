@@ -113,6 +113,13 @@ impl Animated for Video {
         self.clock = None;
     }
 
+    fn redraw(&mut self, presenter: &mut Presenter) -> PlayerResult<()> {
+        if let Some(p) = &self.player {
+            presenter.draw_nv12(p.texture())?;
+        }
+        Ok(())
+    }
+
     fn set_fps_cap(&mut self, fps: u32) {
         self.min_interval = Duration::from_secs(1) / fps.max(1);
     }

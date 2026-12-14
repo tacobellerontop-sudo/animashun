@@ -391,7 +391,13 @@ mod sample_tests {
                 let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default();
                 if let Some(lang) = Language::from_extension(ext) {
                     let src = std::fs::read_to_string(&path).unwrap();
-                    translate(lang, &src).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+                    let t = translate(lang, &src).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+                    // On Windows, also run the real compiler the core uses.
+                    #[cfg(windows)]
+                    animashun_render_d3d11::shaders::compile(&t.hlsl, &t.entry, "ps_5_0")
+                        .unwrap_or_else(|e| panic!("{}: {e}\n{}", path.display(), t.hlsl));
+                    #[cfg(not(windows))]
+                    let _ = t;
                     n += 1;
                 }
             }

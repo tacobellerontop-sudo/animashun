@@ -1,4 +1,6 @@
-use animashun_core::config::{AppAction, AppRule, BatteryAction, Corner, DisplayPauseMode};
+use animashun_core::config::{
+    AppAction, AppRule, BatteryAction, Corner, DisplayPauseMode, Edge, VisualiserConfig, VisualiserStyle,
+};
 use animashun_core::ipc::{self, MonitorStatus, Request, Response};
 use animashun_core::manifest::WallpaperKind;
 use animashun_core::{Config, Wallpaper};
@@ -489,6 +491,73 @@ impl Settings {
         ui.label(
             RichText::new("The clock is redrawn once a minute and not at all while the wallpaper is paused.").weak(),
         );
+
+        ui.add_space(16.0);
+        ui.heading("Music visualiser");
+        let v = &mut self.config.widgets.visualiser;
+        ui.checkbox(&mut v.enabled, "Show a music visualiser over the wallpaper");
+        ui.add_enabled_ui(v.enabled, |ui| {
+            egui::Grid::new("visualiser").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+                ui.label("Style");
+                ui.horizontal(|ui| {
+                    ui.radio_value(&mut v.style, VisualiserStyle::Bars, "bars");
+                    ui.radio_value(&mut v.style, VisualiserStyle::Mirrored, "mirrored");
+                    ui.radio_value(&mut v.style, VisualiserStyle::Dots, "dots");
+                    ui.radio_value(&mut v.style, VisualiserStyle::Wave, "wave");
+                });
+                ui.end_row();
+                ui.label("Position");
+                ui.horizontal(|ui| {
+                    ui.radio_value(&mut v.position, Edge::Bottom, "bottom");
+                    ui.radio_value(&mut v.position, Edge::Center, "middle");
+                    ui.radio_value(&mut v.position, Edge::Top, "top");
+                });
+                ui.end_row();
+                ui.label("Colours");
+                ui.horizontal(|ui| {
+                    ui.add_enabled_ui(!v.rainbow, |ui| {
+                        ui.color_edit_button_srgb(&mut v.color_low);
+                        ui.label("to");
+                        ui.color_edit_button_srgb(&mut v.color_high);
+                    });
+                    ui.checkbox(&mut v.rainbow, "rainbow");
+                });
+                ui.end_row();
+                ui.label("Bars");
+                ui.add(egui::Slider::new(&mut v.bars, 8..=128));
+                ui.end_row();
+                ui.label("Bar thickness");
+                ui.add(egui::Slider::new(&mut v.bar_fill, 0.1..=1.0));
+                ui.end_row();
+                ui.label("Height");
+                ui.add(
+                    egui::Slider::new(&mut v.height, 0.05..=0.8).custom_formatter(|x, _| format!("{:.0}%", x * 100.0)),
+                );
+                ui.end_row();
+                ui.label("Width");
+                ui.add(
+                    egui::Slider::new(&mut v.width, 0.2..=1.0).custom_formatter(|x, _| format!("{:.0}%", x * 100.0)),
+                );
+                ui.end_row();
+                ui.label("Sensitivity");
+                ui.add(egui::Slider::new(&mut v.sensitivity, 0.25..=4.0).logarithmic(true));
+                ui.end_row();
+                ui.label("Opacity");
+                ui.add(egui::Slider::new(&mut v.opacity, 0.1..=1.0));
+                ui.end_row();
+            });
+            ui.add_space(6.0);
+            preview_visualiser(ui, v);
+            if ui.button("Reset visualiser").clicked() {
+                *v = VisualiserConfig { enabled: true, ..Default::default() };
+            }
+        });
+        ui.label(
+            RichText::new(
+                "It listens to what your speakers play, only while it is on screen. Paused wallpapers stop listening.",
+            )
+            .weak(),
+        );
     }
 
     fn pausing_tab(&mut self, ui: &mut egui::Ui) {
@@ -561,7 +630,9 @@ impl eframe::App for Settings {
                 Tab::Wallpapers => self.wallpapers_tab(ui),
                 Tab::Performance => self.performance_tab(ui),
                 Tab::Pausing => self.pausing_tab(ui),
-                Tab::Widgets => self.widgets_tab(ui),
+                Tab::Widgets => {
+                    egui::ScrollArea::vertical().show(ui, |ui| self.widgets_tab(ui));
+                }
             }
             if let Some((msg, is_error)) = &self.message {
                 ui.add_space(8.0);
@@ -570,4 +641,107 @@ impl eframe::App for Settings {
             }
         });
     }
+}
+
+/// A small animated preview of the visualiser with made-up audio, drawn
+/// with egui. It repaints only while it is on screen.
+fn preview_visualiser(ui: &mut egui::Ui, v: &VisualiserConfig) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width().min(480.0), 110.0), egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 4.0, Color32::from_rgb(14, 12, 24));
+    let t = ui.input(|i| i.time) as f32;
+    ui.ctx().request_repaint_after(Duration::from_millis(33));
+
+    // Fake music: a bass bump that pulses plus some moving ripples.
+    let level = |x: f32| {
+        let beat = (t * 2.1).sin().max(0.0).powi(3);
+        let bass = (1.0 - x * 3.0).max(0.0) * (0.5 + 0.5 * beat);
+        let ripple = 0.35 + 0.25 * (x * 13.0 + t * 3.0).sin() * (x * 5.0 - t * 1.7).cos();
+        ((bass + ripple * (1.0 - x * 0.5)) * v.sensitivity).clamp(0.0, 1.0)
+    };
+    let color = |x: f32, g: f32| {
+        let c = if v.rainbow {
+            let h = |o: f32| ((0.55 + 0.45 * (std::f32::consts::TAU * (x * 0.85 + o)).cos()) * 255.0) as u8;
+            [h(0.0), h(0.33), h(0.67)]
+        } else {
+            let m = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * g.clamp(0.0, 1.0)) as u8;
+            [m(v.color_low[0], v.color_high[0]), m(v.color_low[1], v.color_high[1]), m(v.color_low[2], v.color_high[2])]
+        };
+        Color32::from_rgba_unmultiplied(c[0], c[1], c[2], (v.opacity * 255.0) as u8)
+    };
+    let inner = rect.shrink(8.0);
+    let n = v.bars as usize;
+    let slot = inner.width() / n as f32;
+    let (base, dir) = match v.position {
+        Edge::Bottom => (inner.bottom(), -1.0),
+        Edge::Top => (inner.top(), 1.0),
+        Edge::Center => (inner.center().y, -1.0),
+    };
+    let full = if v.position == Edge::Center { inner.height() / 2.0 } else { inner.height() };
+    match v.style {
+        VisualiserStyle::Wave => {
+            let points: Vec<egui::Pos2> = (0..=96)
+                .map(|i| {
+                    let x = i as f32 / 96.0;
+                    let w = ((x * 31.0 + t * 9.0).sin() * 0.6 + (x * 7.0 - t * 4.0).sin() * 0.4) * level(x);
+                    egui::pos2(inner.left() + x * inner.width(), inner.center().y - w * inner.height() / 2.0)
+                })
+                .collect();
+            painter.add(egui::Shape::line(points, egui::Stroke::new(2.0, color(0.5, 0.7))));
+        }
+        style => {
+            for i in 0..n {
+                let x = (i as f32 + 0.5) / n as f32;
+                let h = level(x) * full;
+                let cx = inner.left() + slot * (i as f32 + 0.5);
+                let w = (slot * v.bar_fill).max(1.0);
+                let c = color(x, level(x));
+                match style {
+                    VisualiserStyle::Dots => {
+                        painter.circle_filled(egui::pos2(cx, base + dir * h), (w / 2.0).max(1.5), c);
+                    }
+                    VisualiserStyle::Mirrored => {
+                        let half = level(x) * inner.height() / 2.0;
+                        let y = inner.center().y;
+                        painter.rect_filled(
+                            egui::Rect::from_min_max(
+                                egui::pos2(cx - w / 2.0, y - half),
+                                egui::pos2(cx + w / 2.0, y + half),
+                            ),
+                            0.0,
+                            c,
+                        );
+                    }
+                    _ => {
+                        let (a, b) = (base, base + dir * h);
+                        painter.rect_filled(
+                            egui::Rect::from_min_max(
+                                egui::pos2(cx - w / 2.0, a.min(b)),
+                                egui::pos2(cx + w / 2.0, a.max(b)),
+                            ),
+                            0.0,
+                            c,
+                        );
+                        if v.position == Edge::Center {
+                            painter.rect_filled(
+                                egui::Rect::from_min_max(
+                                    egui::pos2(cx - w / 2.0, base),
+                                    egui::pos2(cx + w / 2.0, base + h),
+                                ),
+                                0.0,
+                                c,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+    painter.text(
+        rect.right_top() + egui::vec2(-6.0, 4.0),
+        egui::Align2::RIGHT_TOP,
+        "preview",
+        egui::FontId::proportional(11.0),
+        Color32::from_gray(120),
+    );
 }

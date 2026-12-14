@@ -184,6 +184,13 @@ impl Animated for AnimatedImage {
         }
     }
 
+    fn redraw(&mut self, presenter: &mut Presenter) -> PlayerResult<()> {
+        if let Some(t) = &self.texture {
+            presenter.draw_texture(t)?;
+        }
+        Ok(())
+    }
+
     fn set_fps_cap(&mut self, fps: u32) {
         self.min_interval = Duration::from_secs(1) / fps.max(1);
     }

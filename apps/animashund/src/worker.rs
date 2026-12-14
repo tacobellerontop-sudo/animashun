@@ -5,22 +5,24 @@
 //! so it wakes exactly once per presented frame. When paused or showing a
 //! still image, it blocks with no timeout and costs nothing.
 
+use crate::audio::Capture;
 use crate::log;
 use crate::players::Animated;
 use crate::players::still::{self, Still};
-use crate::widgets::clock;
-use animashun_core::config::ClockConfig;
+use crate::widgets::{clock, visualiser};
+use animashun_core::config::{ClockConfig, VisualiserConfig};
 use animashun_core::manifest::{Wallpaper, WallpaperKind};
 use animashun_core::policy::Playback;
 use animashun_platform_win::SendHwnd;
 use animashun_render_d3d11::{Presenter, Size};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread::JoinHandle;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 pub enum Command {
     Show { wallpaper: Option<Box<Wallpaper>>, render_scale: f32 },
     Clock(Option<ClockConfig>),
+    Visualiser(Option<VisualiserConfig>),
     Playback(Playback),
     Stop,
 }
@@ -69,6 +71,14 @@ struct Renderer {
     clock: Option<ClockConfig>,
     /// When the clock next changes; `None` while paused or disabled.
     clock_due: Option<Instant>,
+    vis: Option<VisualiserConfig>,
+    /// Loopback audio for the visualiser widget, open only while it shows.
+    capture: Capture,
+    /// When the visualiser next updates; `None` while paused or disabled.
+    vis_due: Option<Instant>,
+    last_vis: Option<Instant>,
+    /// When the wallpaper itself last presented.
+    last_present: Option<Instant>,
 }
 
 impl Renderer {
@@ -85,15 +95,17 @@ impl Renderer {
             due: None,
             clock: None,
             clock_due: None,
+            vis: None,
+            capture: Capture::default(),
+            vis_due: None,
+            last_vis: None,
+            last_present: None,
         }
     }
 
     fn run(mut self, rx: Receiver<Command>) {
         loop {
-            let wake = match (self.due, self.clock_due) {
-                (Some(a), Some(b)) => Some(a.min(b)),
-                (a, b) => a.or(b),
-            };
+            let wake = [self.due, self.clock_due, self.vis_due].into_iter().flatten().min();
             let cmd = match wake {
                 None => match rx.recv() {
                     Ok(c) => c,
@@ -108,6 +120,9 @@ impl Renderer {
                         }
                         if self.due.is_some_and(|t| t <= now) {
                             self.tick();
+                        }
+                        if self.vis_due.is_some_and(|t| t <= now) {
+                            self.tick_vis();
                         }
                         continue;
                     }
@@ -129,6 +144,17 @@ impl Renderer {
                             self.show(self.wallpaper.clone());
                         } else {
                             self.refresh_clock(true);
+                        }
+                    }
+                }
+                Command::Visualiser(cfg) => {
+                    if cfg != self.vis {
+                        let needs_base = cfg.is_some() != self.vis.is_some();
+                        self.vis = cfg;
+                        if needs_base && self.animated.is_none() {
+                            self.show(self.wallpaper.clone());
+                        } else {
+                            self.update_visualiser();
                         }
                     }
                 }
@@ -161,12 +187,13 @@ impl Renderer {
         self.wallpaper = wallpaper;
         let size = self.size;
         let render_scale = self.render_scale;
-        let keep = self.clock.is_some();
+        let keep = self.keep_still();
         let wp = self.wallpaper.clone();
         if self.presenter().is_none() {
             return;
         }
         self.update_overlay();
+        self.update_visualiser();
         let Some(presenter) = self.presenter.as_mut() else { return };
 
         let animated = match wp.as_ref() {
@@ -216,6 +243,7 @@ impl Renderer {
                 }
                 if !was_playing {
                     self.start();
+                    self.start_vis();
                     // The clock may be stale after a pause.
                     self.refresh_clock(true);
                 }
@@ -223,6 +251,7 @@ impl Renderer {
             Playback::Pause => {
                 self.due = None;
                 self.clock_due = None;
+                self.stop_vis();
                 if let Some(a) = self.animated.as_mut() {
                     a.pause();
                 }
@@ -230,6 +259,7 @@ impl Renderer {
             Playback::DeepSleep => {
                 self.due = None;
                 self.clock_due = None;
+                self.stop_vis();
                 if let Some(a) = self.animated.as_mut() {
                     a.pause();
                     a.release();
@@ -246,14 +276,18 @@ impl Renderer {
             self.due = None;
             return;
         };
-        match a.tick(p, Instant::now()) {
-            Ok(next) => self.due = Some(next),
+        let now = Instant::now();
+        match a.tick(p, now) {
+            Ok(next) => {
+                self.due = Some(next);
+                self.last_present = Some(now);
+            }
             Err(e) => {
                 log!("player stopped: {e}");
                 self.animated = None;
                 self.due = None;
                 let size = self.size;
-                let keep = self.clock.is_some();
+                let keep = self.clock.is_some() || self.vis.is_some();
                 self.still = Some(still::show_fallback(p, size, self.wallpaper.as_ref(), keep));
             }
         }
@@ -286,6 +320,69 @@ impl Renderer {
 
     fn tick_clock(&mut self) {
         self.refresh_clock(false);
+    }
+
+    /// A still wallpaper stays on the GPU while a widget needs redraws.
+    fn keep_still(&self) -> bool {
+        self.clock.is_some() || self.vis.is_some()
+    }
+
+    /// Lay out (or remove) the visualiser and start or stop its updates.
+    fn update_visualiser(&mut self) {
+        let size = self.size;
+        let vis = self.vis.as_ref().map(|c| visualiser::build(c, size));
+        let enabled = vis.is_some();
+        if let Some(p) = self.presenter.as_mut() {
+            p.set_visualiser(vis);
+        }
+        if enabled && self.playback.is_playing() {
+            self.start_vis();
+        } else {
+            self.stop_vis();
+        }
+    }
+
+    fn start_vis(&mut self) {
+        if self.vis.is_some() {
+            self.vis_due = Some(Instant::now());
+            self.last_vis = None;
+        }
+    }
+
+    fn stop_vis(&mut self) {
+        self.vis_due = None;
+        self.capture.stop();
+    }
+
+    /// Feed fresh audio to the visualiser and present it. An animated
+    /// wallpaper that presented within the last half interval already
+    /// showed it, so skip the extra present then.
+    fn tick_vis(&mut self) {
+        let Some(fps) = self.fps_cap() else {
+            self.stop_vis();
+            return;
+        };
+        let now = Instant::now();
+        let interval = Duration::from_secs(1) / fps;
+        let dt = self.last_vis.map_or(interval, |t| now.saturating_duration_since(t)).as_secs_f32();
+        self.last_vis = Some(now);
+        let frame = self.capture.update(dt, now);
+        let Some(p) = self.presenter.as_mut() else { return };
+        if let Some(v) = p.visualiser_mut() {
+            visualiser::feed(v, &frame);
+        }
+        let recent = self.last_present.is_some_and(|t| now.saturating_duration_since(t) < interval / 2);
+        if !recent {
+            if let Some(a) = self.animated.as_mut() {
+                if let Err(e) = a.redraw(p) {
+                    log!("visualiser redraw: {e}");
+                }
+            } else if let Some(still) = &self.still {
+                still.redraw(p);
+            }
+            self.last_present = Some(now);
+        }
+        self.vis_due = Some(now + interval);
     }
 }
 

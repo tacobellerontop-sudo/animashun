@@ -79,6 +79,32 @@ pub struct Overlay {
     pub y: i32,
 }
 
+/// Constants for the built-in visualiser shader; matches `cbuffer Vis`.
+#[repr(C, align(16))]
+#[derive(Debug, Clone, Copy)]
+pub struct VisualiserParams {
+    pub color_low: [f32; 4],
+    pub color_high: [f32; 4],
+    /// Bars, style (0 bars, 1 mirrored, 2 wave, 3 dots), edge (0 bottom,
+    /// 1 top, 2 centre), gain.
+    pub p0: [f32; 4],
+    /// Opacity, rainbow (0 or 1), bar fill, unused.
+    pub p1: [f32; 4],
+    /// Width and height of the rectangle in pixels.
+    pub p2: [f32; 4],
+    pub spectrum: [f32; 64],
+    pub wave: [f32; 64],
+}
+
+/// The visualiser widget: its rectangle in window pixels and its inputs.
+/// Update `params` with fresh audio before each present.
+pub struct Visualiser {
+    pub x: i32,
+    pub y: i32,
+    pub size: Size,
+    pub params: VisualiserParams,
+}
+
 pub struct Presenter {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
@@ -87,6 +113,8 @@ pub struct Presenter {
     rtv: Option<ID3D11RenderTargetView>,
     pipeline: Option<Pipeline>,
     overlay: Option<Overlay>,
+    visualiser: Option<Visualiser>,
+    vis_ps: Option<(ID3D11PixelShader, ID3D11Buffer)>,
 }
 
 fn create_device(
@@ -151,7 +179,17 @@ impl Presenter {
         unsafe {
             let _ = factory.MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
         }
-        Ok(Self { device, context, swap_chain, size, rtv: None, pipeline: None, overlay: None })
+        Ok(Self {
+            device,
+            context,
+            swap_chain,
+            size,
+            rtv: None,
+            pipeline: None,
+            overlay: None,
+            visualiser: None,
+            vis_ps: None,
+        })
     }
 
     pub fn device(&self) -> &ID3D11Device {
@@ -213,10 +251,27 @@ impl Presenter {
         self.overlay.is_some()
     }
 
+    /// Set or clear the visualiser widget. Clearing frees its shader.
+    pub fn set_visualiser(&mut self, vis: Option<Visualiser>) {
+        if vis.is_none() {
+            self.vis_ps = None;
+        }
+        self.visualiser = vis;
+    }
+
+    pub fn visualiser_mut(&mut self) -> Option<&mut Visualiser> {
+        self.visualiser.as_mut()
+    }
+
     fn present(&mut self) -> Result<()> {
         if let Some(ov) = self.overlay.take() {
             let result = self.draw_overlay(&ov);
             self.overlay = Some(ov);
+            result?;
+        }
+        if let Some(vis) = self.visualiser.take() {
+            let result = self.draw_visualiser(&vis);
+            self.visualiser = Some(vis);
             result?;
         }
         unsafe { self.swap_chain.Present(1, DXGI_PRESENT(0)).ok() }
@@ -231,6 +286,39 @@ impl Presenter {
         let size = Size { width: ov.texture.width, height: ov.texture.height };
         let result =
             self.draw_at(&rtv, ov.x, ov.y, size, Some(&ps), &[Some(ov.texture.srv.clone())], [1.0, 1.0, 0.0, 0.0]);
+        unsafe { context.OMSetBlendState(None, None, 0xFFFF_FFFF) };
+        result
+    }
+
+    fn draw_visualiser(&mut self, vis: &Visualiser) -> Result<()> {
+        if self.vis_ps.is_none() {
+            let fail = |e: String| Error::new(HRESULT(0x80004005u32 as i32), e);
+            let code = shaders::compile(shaders::BUILTIN, "ps_visualiser", "ps_4_0").map_err(fail)?;
+            let mut ps = None;
+            let mut buffer = None;
+            unsafe {
+                self.device.CreatePixelShader(&code, None, Some(&mut ps))?;
+                let bd = D3D11_BUFFER_DESC {
+                    ByteWidth: size_of::<VisualiserParams>() as u32,
+                    Usage: D3D11_USAGE_DEFAULT,
+                    BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
+                    ..Default::default()
+                };
+                self.device.CreateBuffer(&bd, None, Some(&mut buffer))?;
+            }
+            let missing = || Error::from_hresult(HRESULT(0x80004005u32 as i32));
+            self.vis_ps = Some((ps.ok_or_else(missing)?, buffer.ok_or_else(missing)?));
+        }
+        let (ps, buffer) = self.vis_ps.clone().expect("visualiser shader");
+        let rtv = self.back_buffer_rtv()?;
+        let context = self.context.clone();
+        let blend = self.pipeline()?.blend.clone();
+        unsafe {
+            context.UpdateSubresource(&buffer, 0, None, (&vis.params as *const VisualiserParams).cast(), 0, 0);
+            context.PSSetConstantBuffers(1, Some(&[Some(buffer)]));
+            context.OMSetBlendState(&blend, None, 0xFFFF_FFFF);
+        }
+        let result = self.draw_at(&rtv, vis.x, vis.y, vis.size, Some(&ps), &[None], [1.0, 1.0, 0.0, 0.0]);
         unsafe { context.OMSetBlendState(None, None, 0xFFFF_FFFF) };
         result
     }

@@ -26,6 +26,9 @@ pub trait Animated {
     /// Drop decoders and GPU memory; the next tick restores them.
     fn release(&mut self);
     fn set_fps_cap(&mut self, fps: u32);
+    /// Present the frame on screen again, for widgets that animate on
+    /// their own (the visualiser). Does nothing if nothing is loaded.
+    fn redraw(&mut self, presenter: &mut Presenter) -> PlayerResult<()>;
 }
 
 /// Create the animated player for `wp`, or `None` for still content.
