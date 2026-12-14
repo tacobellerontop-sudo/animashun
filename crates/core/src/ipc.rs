@@ -64,6 +64,26 @@ pub fn read_message<T: for<'de> Deserialize<'de>, R: BufRead>(r: &mut R) -> std:
     serde_json::from_str(line.trim_end()).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
 }
 
+/// Send one request to the running core and wait for its answer.
+/// Retries briefly if the pipe is busy with another client.
+pub fn request(req: &Request) -> std::io::Result<Response> {
+    let mut last = None;
+    for _ in 0..20 {
+        match std::fs::OpenOptions::new().read(true).write(true).open(PIPE_NAME) {
+            Ok(mut pipe) => {
+                write_message(&mut pipe, req)?;
+                return read_message(&mut std::io::BufReader::new(pipe));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(e),
+            Err(e) => {
+                last = Some(e);
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
+    }
+    Err(last.unwrap_or_else(|| std::io::ErrorKind::NotFound.into()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -5,8 +5,7 @@
 //! animashun pause | resume | reload | status | quit
 //! ```
 
-use animashun_core::ipc::{PIPE_NAME, Request, Response, read_message, write_message};
-use std::io::BufReader;
+use animashun_core::ipc::{Request, Response};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -55,24 +54,6 @@ fn strip_verbatim(p: PathBuf) -> PathBuf {
     }
 }
 
-fn send(req: &Request) -> std::io::Result<Response> {
-    // The server serves one client at a time; retry briefly if busy.
-    let mut last = None;
-    for _ in 0..20 {
-        match std::fs::OpenOptions::new().read(true).write(true).open(PIPE_NAME) {
-            Ok(mut pipe) => {
-                write_message(&mut pipe, req)?;
-                return read_message(&mut BufReader::new(pipe));
-            }
-            Err(e) => {
-                last = Some(e);
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            }
-        }
-    }
-    Err(last.unwrap_or_else(|| std::io::ErrorKind::NotFound.into()))
-}
-
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let req = match parse(&args) {
@@ -82,7 +63,7 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    match send(&req) {
+    match animashun_core::ipc::request(&req) {
         Ok(Response::Ok) => ExitCode::SUCCESS,
         Ok(Response::Status { monitors }) => {
             for m in monitors {

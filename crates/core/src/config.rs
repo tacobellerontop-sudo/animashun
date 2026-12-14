@@ -11,6 +11,14 @@ pub struct Config {
     pub playback: PlaybackConfig,
     pub pause: PauseConfig,
     pub wallpapers: WallpaperAssignments,
+    pub library: Library,
+}
+
+/// Wallpapers the user added in the settings app, in the order added.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct Library {
+    pub items: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

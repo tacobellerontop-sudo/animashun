@@ -33,6 +33,7 @@ jobs:
           path: |
             target/release/animashund.exe
             target/release/animashun.exe
+            target/release/animashun-ui.exe
             wallpapers/samples
 
   linux:

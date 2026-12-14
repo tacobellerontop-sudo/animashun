@@ -61,6 +61,7 @@ struct App {
     taskbar_created: u32,
     deep_sleep_armed: bool,
     fallback_armed: bool,
+    children: Option<system::ChildJob>,
 }
 
 thread_local! {
@@ -115,6 +116,7 @@ pub fn run() -> i32 {
         taskbar_created: system::taskbar_created_message(),
         deep_sleep_armed: false,
         fallback_armed: false,
+        children: system::ChildJob::new().map_err(|e| log!("job object: {e}")).ok(),
     };
     APP.with(|cell| *cell.borrow_mut() = Some(app));
     with_app(|app| {
@@ -451,6 +453,7 @@ impl App {
     fn on_tray(&mut self, action: Action) {
         match action {
             Action::TogglePause => self.set_user_paused(!self.session.user_paused),
+            Action::Settings => self.open_settings(),
             Action::OpenConfig => {
                 if !self.config_path.exists()
                     && let Err(e) = self.config.save(&self.config_path)
@@ -471,6 +474,25 @@ impl App {
             Action::Quit => unsafe {
                 let _ = DestroyWindow(self.hwnd);
             },
+        }
+    }
+
+    /// Start the settings app next to this executable.
+    fn open_settings(&mut self) {
+        let exe = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("animashun-ui.exe")));
+        let Some(exe) = exe.filter(|p| p.is_file()) else {
+            log!("animashun-ui.exe not found next to animashund.exe");
+            return;
+        };
+        match std::process::Command::new(&exe).spawn() {
+            Ok(child) => {
+                if let Some(job) = &self.children
+                    && let Err(e) = job.adopt(&child)
+                {
+                    log!("could not add settings app to job: {e}");
+                }
+            }
+            Err(e) => log!("could not start settings app: {e}"),
         }
     }
 

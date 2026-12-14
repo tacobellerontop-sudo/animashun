@@ -13,7 +13,7 @@ The full plan, budgets and milestones are in the
 
 ## Status
 
-M1 to M4 are implemented. Each compiles and passes CI on Windows. Only
+M1 to M5 are implemented. Each compiles and passes CI on Windows. Only
 still images have been confirmed on a real desktop so far.
 
 | Works now | Coming |
@@ -21,11 +21,11 @@ still images have been confirmed on a real desktop so far.
 | Still images (PNG, JPEG, WebP, BMP) | Span and duplicate multi-monitor modes |
 | Video (MP4, WebM, MOV, ...) with Media Foundation hardware decoding | Resume cross-fade |
 | Shaders: Shadertoy-style GLSL, WGSL or HLSL, rendered at reduced scale | Shader mouse input, `iChannel` textures |
-| Animated GIF, APNG and animated WebP | Settings app (M5) |
+| Animated GIF, APNG and animated WebP | Benchmarks against Wallpaper Engine (M6) |
 | One window per monitor behind the desktop icons | Installer (M6) |
 | Event-driven pause: fullscreen apps, covered desktop, lock, display off, remote desktop, battery saver, per-app rules | Web wallpapers (v1.1) |
 | Deep sleep: decoders and GPU memory released, working set trimmed | |
-| Tray icon, CLI, TOML config | |
+| Tray icon, CLI, TOML config, settings app (tray → Settings…) | |
 
 Try the samples: `animashun set wallpapers\samples\plasma` (shader),
 `...\ripples` (GIF) or `...\dusk` (still image).
@@ -89,6 +89,9 @@ until Linux support lands after v1.
 | `crates/render-d3d11` | Flip-model swap chain presenter |
 | `apps/animashund` | The always-on core process |
 | `apps/animashun` | The CLI |
+| `apps/animashun-ui` | Settings app (egui), runs only while open |
+| `crates/player-video` | Media Foundation hardware video decoding |
+| `crates/shader` | GLSL/WGSL to HLSL translation with naga |
 
 ## Credits and license
 

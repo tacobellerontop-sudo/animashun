@@ -18,7 +18,10 @@ pub enum Action {
     OpenConfig = 2,
     Reload = 3,
     Quit = 4,
+    Settings = 5,
 }
+
+const ALL: [Action; 5] = [Action::TogglePause, Action::Settings, Action::OpenConfig, Action::Reload, Action::Quit];
 
 impl Action {
     pub fn from_wparam(w: usize) -> Option<Self> {
@@ -27,6 +30,7 @@ impl Action {
             2 => Action::OpenConfig,
             3 => Action::Reload,
             4 => Action::Quit,
+            5 => Action::Settings,
             _ => return None,
         })
     }
@@ -37,6 +41,7 @@ impl Action {
             Action::OpenConfig => "config",
             Action::Reload => "reload",
             Action::Quit => "quit",
+            Action::Settings => "settings",
         }
     }
 }
@@ -50,12 +55,14 @@ impl Tray {
     pub fn new(ui: SendHwnd) -> Result<Self, String> {
         let menu = Menu::new();
         let pause_item = CheckMenuItem::with_id(Action::TogglePause.id(), "&Pause wallpaper", true, false, None);
+        let settings = MenuItem::with_id(Action::Settings.id(), "&Settings…", true, None);
         let open = MenuItem::with_id(Action::OpenConfig.id(), "Open &config file", true, None);
         let reload = MenuItem::with_id(Action::Reload.id(), "&Reload config", true, None);
         let quit = MenuItem::with_id(Action::Quit.id(), "&Quit", true, None);
         menu.append_items(&[
             &pause_item,
             &PredefinedMenuItem::separator(),
+            &settings,
             &open,
             &reload,
             &PredefinedMenuItem::separator(),
@@ -64,9 +71,7 @@ impl Tray {
         .map_err(|e| e.to_string())?;
 
         MenuEvent::set_event_handler(Some(Arc::new(move |e: MenuEvent| {
-            let action = [Action::TogglePause, Action::OpenConfig, Action::Reload, Action::Quit]
-                .into_iter()
-                .find(|a| e.id.0 == a.id());
+            let action = ALL.into_iter().find(|a| e.id.0 == a.id());
             if let Some(a) = action {
                 unsafe {
                     let _ = PostMessageW(Some(ui.hwnd()), WM_TRAY_ACTION, WPARAM(a as usize), LPARAM(0));

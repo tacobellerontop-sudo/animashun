@@ -105,3 +105,39 @@ pub fn parse_session_change(wparam: WPARAM) -> Option<SessionEvent> {
         _ => None,
     }
 }
+
+/// A job object that kills every process in it when the core exits, so
+/// helper processes (settings app, web host) never outlive it. This
+/// replaces a separate watchdog process at no running cost.
+pub struct ChildJob(HANDLE);
+
+// SAFETY: a job handle is a kernel object handle, usable from any thread.
+unsafe impl Send for ChildJob {}
+
+impl ChildJob {
+    pub fn new() -> windows::core::Result<Self> {
+        use windows::Win32::System::JobObjects::{
+            CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+            JobObjectExtendedLimitInformation, SetInformationJobObject,
+        };
+        unsafe {
+            let job = CreateJobObjectW(None, PCWSTR::null())?;
+            let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                &info as *const _ as *const _,
+                size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            )?;
+            Ok(Self(job))
+        }
+    }
+
+    /// Put a spawned child into the job.
+    pub fn adopt(&self, child: &std::process::Child) -> windows::core::Result<()> {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::System::JobObjects::AssignProcessToJobObject;
+        unsafe { AssignProcessToJobObject(self.0, HANDLE(child.as_raw_handle())) }
+    }
+}
