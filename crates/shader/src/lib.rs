@@ -9,7 +9,9 @@
 //!
 //! The uniform block layout is fixed and matches [`Globals`].
 
+#[cfg(feature = "translate")]
 use naga::back::hlsl;
+#[cfg(feature = "translate")]
 use naga::valid::{Capabilities, ValidationFlags, Validator};
 
 /// Uniforms every shader wallpaper can read. `repr(C)` and 16-byte
@@ -70,6 +72,7 @@ pub struct Translated {
     pub entry: String,
 }
 
+#[cfg(feature = "translate")]
 const GLSL_HEADER: &str = r#"#version 450
 layout(set = 0, binding = 0) uniform AnimashunGlobals {
     vec3 iResolution;
@@ -85,6 +88,7 @@ layout(location = 0) out vec4 _animashun_out;
 #line 1
 "#;
 
+#[cfg(feature = "translate")]
 const GLSL_FOOTER: &str = r#"
 void main() {
     vec4 color = vec4(0.0, 0.0, 0.0, 1.0);
@@ -93,6 +97,7 @@ void main() {
 }
 "#;
 
+#[cfg(feature = "translate")]
 const WGSL_HEADER: &str = r#"struct Globals {
     resolution: vec3<f32>,
     time: f32,
@@ -106,6 +111,7 @@ const WGSL_HEADER: &str = r#"struct Globals {
 @group(0) @binding(0) var<uniform> globals: Globals;
 "#;
 
+#[cfg(feature = "translate")]
 const WGSL_FOOTER: &str = r#"
 @fragment
 fn animashun_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
@@ -114,6 +120,7 @@ fn animashun_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 }
 "#;
 
+#[cfg(feature = "translate")]
 const HLSL_HEADER: &str = r#"cbuffer AnimashunGlobals : register(b0) {
     float3 iResolution;
     float iTime;
@@ -127,6 +134,7 @@ const HLSL_HEADER: &str = r#"cbuffer AnimashunGlobals : register(b0) {
 #line 1
 "#;
 
+#[cfg(feature = "translate")]
 const HLSL_FOOTER: &str = r#"
 float4 animashun_main(float4 pos : SV_Position) : SV_Target {
     float4 c = main_image(float2(pos.x, iResolution.y - pos.y));
@@ -135,6 +143,7 @@ float4 animashun_main(float4 pos : SV_Position) : SV_Target {
 "#;
 
 /// Translate a shader wallpaper's source to HLSL.
+#[cfg(feature = "translate")]
 pub fn translate(language: Language, source: &str) -> Result<Translated, String> {
     match language {
         Language::Hlsl => {
@@ -167,6 +176,7 @@ pub fn translate(language: Language, source: &str) -> Result<Translated, String>
     }
 }
 
+#[cfg(feature = "translate")]
 fn to_hlsl(module: &naga::Module, source: &str) -> Result<Translated, String> {
     let info = Validator::new(ValidationFlags::all(), Capabilities::empty())
         .validate(module)
@@ -200,7 +210,7 @@ fn to_hlsl(module: &naga::Module, source: &str) -> Result<Translated, String> {
     Ok(Translated { hlsl: out, entry })
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "translate"))]
 mod tests {
     use super::*;
 
@@ -267,7 +277,7 @@ fn main_image(frag_coord: vec2<f32>) -> vec4<f32> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "translate"))]
 mod sample_tests {
     use super::*;
     use std::path::Path;

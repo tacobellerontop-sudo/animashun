@@ -230,11 +230,7 @@ fn load_wallpaper(path: Option<&std::path::Path>) -> Option<Wallpaper> {
 fn not_playable_yet(wp: &Wallpaper) -> Option<String> {
     if wp.kind() == WallpaperKind::Shader {
         // Translation is quick and gives the user the exact error.
-        let path = wp.entry_path();
-        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default();
-        let lang = animashun_shader::Language::from_extension(ext)?;
-        let source = std::fs::read_to_string(&path).ok()?;
-        return animashun_shader::translate(lang, &source).err().map(|e| format!("shader error:\n{e}"));
+        return crate::players::shader::translate(&wp.entry_path()).err().map(|e| format!("shader error:\n{e}"));
     }
     if crate::worker::is_playable(wp.kind()) {
         return None;

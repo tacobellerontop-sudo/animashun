@@ -54,8 +54,38 @@ fn strip_verbatim(p: PathBuf) -> PathBuf {
     }
 }
 
+/// Internal: translate a shader wallpaper for the core process, which
+/// keeps the shader compiler out of its own always-on binary. Prints the
+/// entry point on the first line and the HLSL after it.
+fn translate_shader(path: &str) -> ExitCode {
+    let path = std::path::Path::new(path);
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default();
+    let Some(lang) = animashun_shader::Language::from_extension(ext) else {
+        eprintln!("{}: not a shader file", path.display());
+        return ExitCode::FAILURE;
+    };
+    let result = std::fs::read_to_string(path)
+        .map_err(|e| format!("{}: {e}", path.display()))
+        .and_then(|src| animashun_shader::translate(lang, &src));
+    match result {
+        Ok(t) => {
+            println!("{}\n{}", t.entry, t.hlsl);
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let [cmd, path] = args.as_slice()
+        && cmd == "__translate-shader"
+    {
+        return translate_shader(path);
+    }
     let req = match parse(&args) {
         Ok(r) => r,
         Err(msg) => {

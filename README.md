@@ -73,8 +73,14 @@ file also works; its type comes from the extension.
 ## Build
 
 ```text
-cargo build --release
+cargo build --release --workspace
+cargo build --release -p animashund
 ```
+
+The second command rebuilds the core on its own. Without it, Cargo's
+feature unification links the CLI's shader translator into the core too.
+The core runs `animashun.exe` to translate shaders on a cache miss, so keep
+both executables in the same folder.
 
 Windows 10 1903 or later. The core library and CLI also build and test on
 Linux (`cargo test --workspace`); the background process is Windows-only

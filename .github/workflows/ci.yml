@@ -21,6 +21,9 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
       - run: cargo build --release --workspace
+      # Building the core on its own keeps workspace feature unification
+      # from pulling the CLI's shader translator into the always-on binary.
+      - run: cargo build --release -p animashund
       - name: Check binary size budget
         shell: pwsh
         run: |

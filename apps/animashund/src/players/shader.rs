@@ -5,33 +5,59 @@
 use super::{Animated, PlayerResult};
 use crate::{log, paths};
 use animashun_render_d3d11::{Presenter, RenderTarget, Size, shaders};
-use animashun_shader::{Globals, Language};
+use animashun_shader::Globals;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_CONSTANT_BUFFER, D3D11_BUFFER_DESC, D3D11_USAGE_DEFAULT, ID3D11Buffer, ID3D11PixelShader,
 };
 
-/// Translate and compile, using the on-disk bytecode cache.
-pub fn compile(path: &Path) -> PlayerResult<Vec<u8>> {
-    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default();
-    let language = Language::from_extension(ext).ok_or("unknown shader language")?;
-    let source = std::fs::read_to_string(path)?;
-    let translated = animashun_shader::translate(language, &source)?;
+/// Bump when the translation header changes, to invalidate old bytecode.
+const CACHE_VERSION: u32 = 1;
 
+/// Translate the wallpaper's source to HLSL using `animashun.exe`, which
+/// carries the shader translator so this always-on process doesn't.
+/// Returns `(entry point, hlsl)`.
+pub fn translate(path: &Path) -> Result<(String, String), String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let cli = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("animashun.exe")))
+        .filter(|p| p.is_file())
+        .ok_or("animashun.exe must sit next to animashund.exe to translate shaders")?;
+    let out = std::process::Command::new(cli)
+        .arg("__translate-shader")
+        .arg(path)
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_owned());
+    }
+    let text = String::from_utf8(out.stdout).map_err(|e| e.to_string())?;
+    let (entry, hlsl) = text.split_once('\n').ok_or("empty translation")?;
+    Ok((entry.trim().to_owned(), hlsl.to_owned()))
+}
+
+/// Translate and compile, using the on-disk bytecode cache keyed by the
+/// source text, so an unchanged shader never starts the translator.
+pub fn compile(path: &Path) -> PlayerResult<Vec<u8>> {
+    let source = std::fs::read(path)?;
     let key = {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        translated.hlsl.hash(&mut h);
-        translated.entry.hash(&mut h);
+        CACHE_VERSION.hash(&mut h);
+        path.extension().hash(&mut h);
+        source.hash(&mut h);
         format!("{:016x}.cso", h.finish())
     };
     let cache = paths::cache_dir().join("shaders").join(key);
     if let Ok(bytes) = std::fs::read(&cache) {
         return Ok(bytes);
     }
-    let code = shaders::compile(&translated.hlsl, &translated.entry, "ps_5_0")
-        .or_else(|_| shaders::compile(&translated.hlsl, &translated.entry, "ps_4_0"))?;
+    let (entry, hlsl) = translate(path)?;
+    let code = shaders::compile(&hlsl, &entry, "ps_5_0").or_else(|_| shaders::compile(&hlsl, &entry, "ps_4_0"))?;
     if let Some(dir) = cache.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
