@@ -1,10 +1,16 @@
 name: Release
 
-# Push a tag like v0.1.0 to build and publish a GitHub Release with the
-# installer and a portable zip. The tag must match the Cargo version.
+# Builds and publishes a GitHub Release with the installer and a portable
+# zip. Either push a tag like v0.1.0, or run this workflow from the
+# Actions tab with the tag to create. The tag must match the Cargo version.
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to create, e.g. v0.1.0"
+        required: true
 
 permissions:
   contents: write
@@ -22,11 +28,12 @@ jobs:
         id: version
         shell: pwsh
         run: |
-          $tag = "${{ github.ref_name }}"
+          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
           $version = $tag.TrimStart('v')
           $cargo = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
           if ($version -ne $cargo) { throw "Tag $tag does not match Cargo.toml version $cargo" }
           "version=$version" >> $env:GITHUB_OUTPUT
+          "tag=$tag" >> $env:GITHUB_OUTPUT
       - run: cargo test --workspace
       - run: cargo build --release --workspace
       # Rebuild the core alone so the shader translator stays out of it.
@@ -46,6 +53,7 @@ jobs:
         run: |
           $v = "${{ steps.version.outputs.version }}"
           $files = Get-ChildItem installer/Output | ForEach-Object { $_.FullName }
-          $ghArgs = @("${{ github.ref_name }}") + $files + @('--title', "Animashun $v", '--generate-notes')
+          # On a manual run, gh creates the tag on the commit this run built.
+          $ghArgs = @("${{ steps.version.outputs.tag }}") + $files + @('--title', "Animashun $v", '--generate-notes', '--target', "${{ github.sha }}")
           if ($v -match '-') { $ghArgs += '--prerelease' }
           gh release create @args
