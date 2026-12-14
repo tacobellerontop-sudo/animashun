@@ -4,6 +4,7 @@
 //! implements [`Animated`]: the render thread calls [`Animated::tick`] when
 //! the previous call said the next frame is due, and nothing in between.
 
+pub mod shader;
 pub mod still;
 pub mod video;
 
@@ -27,9 +28,10 @@ pub trait Animated {
 }
 
 /// Create the animated player for `wp`, or `None` for still content.
-pub fn open(wp: &Wallpaper, presenter: &mut Presenter, _render_scale: f32) -> PlayerResult<Option<Box<dyn Animated>>> {
+pub fn open(wp: &Wallpaper, presenter: &mut Presenter, render_scale: f32) -> PlayerResult<Option<Box<dyn Animated>>> {
     Ok(match wp.kind() {
         WallpaperKind::Video => Some(Box::new(video::Video::open(&wp.entry_path(), presenter)?)),
+        WallpaperKind::Shader => Some(Box::new(shader::Shader::open(&wp.entry_path(), presenter, render_scale)?)),
         _ => None,
     })
 }

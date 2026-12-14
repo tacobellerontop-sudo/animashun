@@ -226,6 +226,14 @@ fn load_wallpaper(path: Option<&std::path::Path>) -> Option<Wallpaper> {
 /// Kinds whose players are not built yet. Without a preview image they
 /// would only show a blank screen, so refuse them with a clear reason.
 fn not_playable_yet(wp: &Wallpaper) -> Option<String> {
+    if wp.kind() == WallpaperKind::Shader {
+        // Translation is quick and gives the user the exact error.
+        let path = wp.entry_path();
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default();
+        let lang = animashun_shader::Language::from_extension(ext)?;
+        let source = std::fs::read_to_string(&path).ok()?;
+        return animashun_shader::translate(lang, &source).err().map(|e| format!("shader error:\n{e}"));
+    }
     if crate::worker::is_playable(wp.kind()) {
         return None;
     }

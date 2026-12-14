@@ -5,6 +5,7 @@ members = [
     "crates/platform-win",
     "crates/render-d3d11",
     "crates/player-video",
+    "crates/shader",
     "apps/animashund",
     "apps/animashun",
 ]
@@ -21,6 +22,7 @@ animashun-core = { path = "crates/core" }
 animashun-platform-win = { path = "crates/platform-win" }
 animashun-render-d3d11 = { path = "crates/render-d3d11" }
 animashun-player-video = { path = "crates/player-video" }
+animashun-shader = { path = "crates/shader" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 toml = "1.2"

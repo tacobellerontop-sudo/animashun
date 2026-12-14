@@ -13,3 +13,8 @@ pub fn config_file() -> PathBuf {
 pub fn log_file() -> PathBuf {
     env_dir("LOCALAPPDATA").join("animashund.log")
 }
+
+/// `%LOCALAPPDATA%\animashun\cache`
+pub fn cache_dir() -> PathBuf {
+    env_dir("LOCALAPPDATA").join("cache")
+}

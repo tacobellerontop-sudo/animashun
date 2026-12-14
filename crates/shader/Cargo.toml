@@ -1,0 +1,14 @@
+[package]
+name = "animashun-shader"
+description = "Translates Shadertoy-style GLSL and WGSL wallpapers to HLSL for Animashun"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+naga = { version = "31", default-features = false, features = ["glsl-in", "wgsl-in", "hlsl-out"] }
+
+[lints]
+workspace = true

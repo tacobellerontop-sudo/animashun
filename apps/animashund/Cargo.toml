@@ -14,6 +14,7 @@ animashun-core.workspace = true
 animashun-platform-win.workspace = true
 animashun-render-d3d11.workspace = true
 animashun-player-video.workspace = true
+animashun-shader.workspace = true
 image = { workspace = true, features = ["gif", "bmp"] }
 tray-icon.workspace = true
 
@@ -21,6 +22,7 @@ tray-icon.workspace = true
 workspace = true
 features = [
     "Win32_Foundation",
+    "Win32_Graphics_Direct3D11",
     "Win32_Security",
     "Win32_Storage_FileSystem",
     "Win32_System_LibraryLoader",

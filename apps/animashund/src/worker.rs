@@ -200,5 +200,5 @@ impl Renderer {
 
 /// Kinds that have a working player in this build.
 pub fn is_playable(kind: WallpaperKind) -> bool {
-    matches!(kind, WallpaperKind::Image | WallpaperKind::AnimatedImage | WallpaperKind::Video)
+    matches!(kind, WallpaperKind::Image | WallpaperKind::AnimatedImage | WallpaperKind::Video | WallpaperKind::Shader)
 }
