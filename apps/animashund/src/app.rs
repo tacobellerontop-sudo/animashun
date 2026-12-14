@@ -223,6 +223,24 @@ fn load_wallpaper(path: Option<&std::path::Path>) -> Option<Wallpaper> {
     Wallpaper::load(path).map_err(|e| log!("{e}")).ok()
 }
 
+/// Kinds whose players are not built yet. Without a preview image they
+/// would only show a blank screen, so refuse them with a clear reason.
+fn not_playable_yet(wp: &Wallpaper) -> Option<String> {
+    let (what, milestone) = match wp.kind() {
+        WallpaperKind::Video => ("Video", "M2"),
+        WallpaperKind::Shader => ("Shader", "M3"),
+        WallpaperKind::Web => ("Web", "v1.1"),
+        WallpaperKind::Image | WallpaperKind::AnimatedImage => return None,
+    };
+    if wp.preview_path().is_some_and(|p| p.is_file()) {
+        return None; // The preview is shown until the player exists.
+    }
+    Some(format!(
+        "{what} wallpapers aren't supported yet; they arrive in milestone {milestone}. \
+         Use an image (PNG, JPEG, WebP, BMP) for now."
+    ))
+}
+
 impl App {
     // ---- screens -------------------------------------------------------
 
@@ -454,8 +472,13 @@ impl App {
     fn handle_request(&mut self, request: Request) -> Response {
         match request {
             Request::Set { path, monitor } => {
-                if let Err(e) = Wallpaper::load(&path) {
-                    return Response::Error { message: e.to_string() };
+                match Wallpaper::load(&path) {
+                    Err(e) => return Response::Error { message: e.to_string() },
+                    Ok(wp) => {
+                        if let Some(message) = not_playable_yet(&wp) {
+                            return Response::Error { message };
+                        }
+                    }
                 }
                 if let Some(id) = &monitor
                     && !self.screens.iter().any(|s| &s.monitor.id == id)
