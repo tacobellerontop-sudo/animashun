@@ -56,6 +56,9 @@ pub struct Manifest {
     pub author: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub license: Option<String>,
+    /// One line shown in settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     /// Preview image, also used as the fallback if the player fails.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview: Option<PathBuf>,
@@ -127,6 +130,7 @@ impl Wallpaper {
                 entry,
                 author: None,
                 license: None,
+                description: None,
                 preview: None,
                 defaults: WallpaperDefaults::default(),
             },

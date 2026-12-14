@@ -1,0 +1,10 @@
+title = "Equalizer"
+kind = "shader"
+entry = "equalizer.glsl"
+author = "Animashun contributors"
+license = "CC0-1.0"
+description = "Music visualiser. Reacts to whatever your speakers are playing."
+
+[defaults]
+fps_cap = 30
+render_scale = 0.5

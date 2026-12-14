@@ -282,7 +282,10 @@ impl App {
         let worker = Worker::spawn(&monitor.id, SendHwnd::new(hwnd), size_of_rect(monitor.bounds));
         let wallpaper = load_wallpaper(self.config.wallpapers.for_monitor(&monitor.id));
         worker.send(Command::Clock(self.clock_config()));
-        worker.send(Command::Show { wallpaper: wallpaper.clone(), render_scale: self.config.playback.render_scale });
+        worker.send(Command::Show {
+            wallpaper: wallpaper.clone().map(Box::new),
+            render_scale: self.config.playback.render_scale,
+        });
         log!("monitor {} at {:?}", monitor.id, monitor.bounds);
         Ok(Screen { monitor, hwnd, worker, wallpaper, playback: Playback::Pause, reason: Reason::Visible })
     }
@@ -298,7 +301,7 @@ impl App {
             s.worker.send(Command::Clock(clock.clone()));
             s.wallpaper = load_wallpaper(self.config.wallpapers.for_monitor(&s.monitor.id));
             s.worker.send(Command::Show {
-                wallpaper: s.wallpaper.clone(),
+                wallpaper: s.wallpaper.clone().map(Box::new),
                 render_scale: self.config.playback.render_scale,
             });
         }

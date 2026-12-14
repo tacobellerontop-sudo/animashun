@@ -40,6 +40,44 @@ impl Globals {
     }
 }
 
+/// Number of spectrum bands and waveform samples shaders can read.
+pub const AUDIO_BANDS: usize = 64;
+
+/// Audio uniforms for music visualiser wallpapers, bound at `b1`. Only
+/// wallpapers that call one of the `audio*` helpers get these, and only
+/// they make the core capture what the speakers are playing.
+#[repr(C, align(16))]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Audio {
+    /// Loudness of 64 log-spaced bands from 30 Hz to 16 kHz, 0 to 1.
+    pub spectrum: [f32; AUDIO_BANDS],
+    /// The most recent samples, -1 to 1.
+    pub wave: [f32; AUDIO_BANDS],
+    /// Overall level, bass, mids and treble, 0 to 1.
+    pub level: [f32; 4],
+}
+
+impl Default for Audio {
+    fn default() -> Self {
+        Self { spectrum: [0.0; AUDIO_BANDS], wave: [0.0; AUDIO_BANDS], level: [0.0; 4] }
+    }
+}
+
+impl Audio {
+    pub fn as_bytes(&self) -> &[u8] {
+        // SAFETY: plain-old-data made only of f32s.
+        unsafe { std::slice::from_raw_parts((self as *const Self).cast(), size_of::<Self>()) }
+    }
+}
+
+/// Whether a shader's source reads the audio uniforms, so the core
+/// knows to capture audio for it.
+pub fn uses_audio(source: &str) -> bool {
+    ["audioSpectrum", "audioWave", "audioLevel", "audio_spectrum", "audio_wave", "audio_level", "iAudio"]
+        .iter()
+        .any(|name| source.contains(name))
+}
+
 /// Source language of a shader wallpaper.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Language {
@@ -84,6 +122,20 @@ layout(set = 0, binding = 0) uniform AnimashunGlobals {
     float _animashun_pad;
     vec4 iDate;
 };
+layout(set = 0, binding = 1) uniform AnimashunAudio {
+    vec4 iAudioSpectrum[16];
+    vec4 iAudioWave[16];
+    vec4 iAudioLevel;
+};
+float audioSpectrum(float x) {
+    int i = clamp(int(x * 64.0), 0, 63);
+    return iAudioSpectrum[i / 4][i % 4];
+}
+float audioWave(float x) {
+    int i = clamp(int(x * 64.0), 0, 63);
+    return iAudioWave[i / 4][i % 4];
+}
+float audioLevel() { return iAudioLevel.x; }
 layout(location = 0) out vec4 _animashun_out;
 #line 1
 "#;
@@ -109,6 +161,21 @@ const WGSL_HEADER: &str = r#"struct Globals {
     date: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> globals: Globals;
+struct Audio {
+    spectrum: array<vec4<f32>, 16>,
+    wave: array<vec4<f32>, 16>,
+    level: vec4<f32>,
+};
+@group(0) @binding(1) var<uniform> audio: Audio;
+fn audio_spectrum(x: f32) -> f32 {
+    let i = clamp(i32(x * 64.0), 0, 63);
+    return audio.spectrum[i / 4][i % 4];
+}
+fn audio_wave(x: f32) -> f32 {
+    let i = clamp(i32(x * 64.0), 0, 63);
+    return audio.wave[i / 4][i % 4];
+}
+fn audio_level() -> f32 { return audio.level.x; }
 "#;
 
 #[cfg(feature = "translate")]
@@ -131,6 +198,14 @@ const HLSL_HEADER: &str = r#"cbuffer AnimashunGlobals : register(b0) {
     float _animashun_pad;
     float4 iDate;
 };
+cbuffer AnimashunAudio : register(b1) {
+    float4 iAudioSpectrum[16];
+    float4 iAudioWave[16];
+    float4 iAudioLevel;
+};
+float audioSpectrum(float x) { int i = clamp(int(x * 64.0), 0, 63); return iAudioSpectrum[i / 4][i % 4]; }
+float audioWave(float x) { int i = clamp(int(x * 64.0), 0, 63); return iAudioWave[i / 4][i % 4]; }
+float audioLevel() { return iAudioLevel.x; }
 #line 1
 "#;
 
@@ -194,6 +269,10 @@ fn to_hlsl(module: &naga::Module, source: &str) -> Result<Translated, String> {
         naga::ResourceBinding { group: 0, binding: 0 },
         hlsl::BindTarget { space: 0, register: 0, ..Default::default() },
     );
+    binding_map.insert(
+        naga::ResourceBinding { group: 0, binding: 1 },
+        hlsl::BindTarget { space: 0, register: 1, ..Default::default() },
+    );
     let options = hlsl::Options {
         shader_model: hlsl::ShaderModel::V5_0,
         binding_map,
@@ -230,6 +309,25 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         assert_eq!(std::mem::offset_of!(Globals, mouse), 16);
         assert_eq!(std::mem::offset_of!(Globals, time_delta), 32);
         assert_eq!(std::mem::offset_of!(Globals, date), 48);
+    }
+
+    #[test]
+    fn audio_layout_matches_header() {
+        assert_eq!(size_of::<Audio>(), 528);
+        assert_eq!(std::mem::offset_of!(Audio, wave), 256);
+        assert_eq!(std::mem::offset_of!(Audio, level), 512);
+    }
+
+    #[test]
+    fn audio_helpers_translate() {
+        let glsl = "void mainImage(out vec4 c, in vec2 p) { c = vec4(audioSpectrum(p.x / iResolution.x), audioWave(0.5), audioLevel(), 1.0); }";
+        let t = translate(Language::Glsl, glsl).unwrap();
+        assert!(t.hlsl.contains("register(b1"), "{}", t.hlsl);
+        assert!(uses_audio(glsl));
+        let wgsl = "fn main_image(p: vec2<f32>) -> vec4<f32> { return vec4<f32>(audio_spectrum(0.1), audio_wave(0.2), audio_level(), 1.0); }";
+        let t = translate(Language::Wgsl, wgsl).unwrap();
+        assert!(t.hlsl.contains("register(b1"), "{}", t.hlsl);
+        assert!(!uses_audio(PLASMA));
     }
 
     #[test]

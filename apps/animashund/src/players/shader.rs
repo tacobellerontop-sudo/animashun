@@ -3,9 +3,10 @@
 //! At the default 50% scale that is a quarter of the pixel work.
 
 use super::{Animated, PlayerResult};
+use crate::audio::Capture;
 use crate::{log, paths};
 use animashun_render_d3d11::{Presenter, RenderTarget, Size, shaders};
-use animashun_shader::Globals;
+use animashun_shader::{Audio, Globals};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use windows::Win32::Graphics::Direct3D11::{
@@ -13,7 +14,7 @@ use windows::Win32::Graphics::Direct3D11::{
 };
 
 /// Bump when the translation header changes, to invalidate old bytecode.
-const CACHE_VERSION: u32 = 1;
+const CACHE_VERSION: u32 = 2;
 
 /// Translate the wallpaper's source to HLSL using `animashun.exe`, which
 /// carries the shader translator so this always-on process doesn't.
@@ -68,6 +69,8 @@ pub fn compile(path: &Path) -> PlayerResult<Vec<u8>> {
 struct Gpu {
     ps: ID3D11PixelShader,
     constants: ID3D11Buffer,
+    /// The audio uniforms, for visualisers only.
+    audio: Option<ID3D11Buffer>,
     target: RenderTarget,
 }
 
@@ -81,6 +84,23 @@ pub struct Shader {
     last_frame: Option<Instant>,
     frame: i32,
     min_interval: Duration,
+    /// Set for visualisers: wallpapers that read the audio uniforms.
+    capture: Option<Capture>,
+}
+
+fn constant_buffer(
+    device: &windows::Win32::Graphics::Direct3D11::ID3D11Device,
+    size: usize,
+) -> PlayerResult<ID3D11Buffer> {
+    let bd = D3D11_BUFFER_DESC {
+        ByteWidth: size as u32,
+        Usage: D3D11_USAGE_DEFAULT,
+        BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
+        ..Default::default()
+    };
+    let mut buffer = None;
+    unsafe { device.CreateBuffer(&bd, None, Some(&mut buffer))? };
+    Ok(buffer.ok_or("constant buffer creation failed")?)
 }
 
 impl Shader {
@@ -94,6 +114,9 @@ impl Shader {
             last_frame: None,
             frame: 0,
             min_interval: Duration::from_secs(1) / 30,
+            capture: std::fs::read_to_string(path)
+                .is_ok_and(|src| animashun_shader::uses_audio(&src))
+                .then(Capture::default),
         };
         s.gpu(presenter)?; // Fail early on a bad shader.
         Ok(s)
@@ -105,24 +128,12 @@ impl Shader {
             let device = presenter.device();
             let size: Size = presenter.size().scaled(self.scale);
             let mut ps = None;
-            let mut constants = None;
-            unsafe {
-                device.CreatePixelShader(&code, None, Some(&mut ps))?;
-                let bd = D3D11_BUFFER_DESC {
-                    ByteWidth: size_of::<Globals>() as u32,
-                    Usage: D3D11_USAGE_DEFAULT,
-                    BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
-                    ..Default::default()
-                };
-                device.CreateBuffer(&bd, None, Some(&mut constants))?;
-            }
+            unsafe { device.CreatePixelShader(&code, None, Some(&mut ps))? };
+            let constants = constant_buffer(device, size_of::<Globals>())?;
+            let audio = if self.capture.is_some() { Some(constant_buffer(device, size_of::<Audio>())?) } else { None };
             let target = RenderTarget::new(device, size.width, size.height)?;
             log!("shader {} at {}x{}", self.path.display(), size.width, size.height);
-            self.gpu = Some(Gpu {
-                ps: ps.ok_or("pixel shader creation failed")?,
-                constants: constants.ok_or("constant buffer creation failed")?,
-                target,
-            });
+            self.gpu = Some(Gpu { ps: ps.ok_or("pixel shader creation failed")?, constants, audio, target });
         }
         Ok(self.gpu.as_ref().expect("gpu"))
     }
@@ -170,10 +181,21 @@ impl Animated for Shader {
             _pad: 0.0,
             date: date(),
         };
+        let audio = match (&mut self.capture, &gpu.audio) {
+            (Some(capture), Some(buffer)) => {
+                let f = capture.update(delta, now);
+                Some((buffer, Audio { spectrum: f.spectrum, wave: f.wave, level: f.level }))
+            }
+            _ => None,
+        };
         let constants = &gpu.constants;
         presenter.render_shader(&gpu.target, &gpu.ps, |ctx| unsafe {
             ctx.UpdateSubresource(constants, 0, None, globals.as_bytes().as_ptr().cast(), 0, 0);
             ctx.PSSetConstantBuffers(0, Some(&[Some(constants.clone())]));
+            if let Some((buffer, audio)) = &audio {
+                ctx.UpdateSubresource(*buffer, 0, None, audio.as_bytes().as_ptr().cast(), 0, 0);
+                ctx.PSSetConstantBuffers(1, Some(&[Some((*buffer).clone())]));
+            }
         })?;
         presenter.present_target(&gpu.target)?;
         self.frame = self.frame.wrapping_add(1);
@@ -186,12 +208,18 @@ impl Animated for Shader {
         self.elapsed = self.time(now);
         self.running_since = None;
         self.last_frame = None;
+        if let Some(c) = &mut self.capture {
+            c.stop();
+        }
     }
 
     fn resume(&mut self, _now: Instant) {}
 
     fn release(&mut self) {
         self.gpu = None;
+        if let Some(c) = &mut self.capture {
+            c.stop();
+        }
     }
 
     fn set_fps_cap(&mut self, fps: u32) {

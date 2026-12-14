@@ -6,6 +6,7 @@
 //! message types. Keeping it pure makes the important logic testable on
 //! any platform.
 
+pub mod audio;
 pub mod clock;
 pub mod config;
 pub mod geom;

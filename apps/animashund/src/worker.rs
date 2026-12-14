@@ -19,7 +19,7 @@ use std::thread::JoinHandle;
 use std::time::Instant;
 
 pub enum Command {
-    Show { wallpaper: Option<Wallpaper>, render_scale: f32 },
+    Show { wallpaper: Option<Box<Wallpaper>>, render_scale: f32 },
     Clock(Option<ClockConfig>),
     Playback(Playback),
     Stop,
@@ -117,7 +117,7 @@ impl Renderer {
             match cmd {
                 Command::Show { wallpaper, render_scale } => {
                     self.render_scale = render_scale;
-                    self.show(wallpaper);
+                    self.show(wallpaper.map(|w| *w));
                 }
                 Command::Clock(cfg) => {
                     let changed = cfg != self.clock;

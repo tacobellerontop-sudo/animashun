@@ -10,6 +10,8 @@
 #[cfg(windows)]
 mod app;
 #[cfg(windows)]
+mod audio;
+#[cfg(windows)]
 mod ipc_server;
 #[cfg(windows)]
 mod log;
