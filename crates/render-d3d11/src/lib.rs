@@ -25,11 +25,13 @@ use windows::Win32::Graphics::Direct3D::{
     D3D_FEATURE_LEVEL_11_0, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
 };
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_BIND_CONSTANT_BUFFER, D3D11_BUFFER_DESC, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_FLAG,
-    D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_SAMPLER_DESC, D3D11_SDK_VERSION,
-    D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_USAGE_DEFAULT, D3D11_VIEWPORT, D3D11CreateDevice, ID3D11Buffer, ID3D11Device,
-    ID3D11DeviceContext, ID3D11Multithread, ID3D11PixelShader, ID3D11RenderTargetView, ID3D11SamplerState,
-    ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11VertexShader,
+    D3D11_BIND_CONSTANT_BUFFER, D3D11_BLEND_DESC, D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD,
+    D3D11_BUFFER_DESC, D3D11_COLOR_WRITE_ENABLE_ALL, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_FLAG,
+    D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_RENDER_TARGET_BLEND_DESC,
+    D3D11_SAMPLER_DESC, D3D11_SDK_VERSION, D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_USAGE_DEFAULT, D3D11_VIEWPORT,
+    D3D11CreateDevice, ID3D11BlendState, ID3D11Buffer, ID3D11Device, ID3D11DeviceContext, ID3D11Multithread,
+    ID3D11PixelShader, ID3D11RenderTargetView, ID3D11SamplerState, ID3D11ShaderResourceView, ID3D11Texture2D,
+    ID3D11VertexShader,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_IGNORE, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
@@ -63,8 +65,18 @@ struct Pipeline {
     vs: ID3D11VertexShader,
     ps_blit: ID3D11PixelShader,
     ps_nv12: ID3D11PixelShader,
+    ps_overlay: ID3D11PixelShader,
+    blend: ID3D11BlendState,
     sampler: ID3D11SamplerState,
     constants: ID3D11Buffer,
+}
+
+/// A premultiplied-alpha image drawn over every frame just before it is
+/// presented, at `x`, `y` in window pixels (used by widgets).
+pub struct Overlay {
+    pub texture: Texture,
+    pub x: i32,
+    pub y: i32,
 }
 
 pub struct Presenter {
@@ -74,6 +86,7 @@ pub struct Presenter {
     size: Size,
     rtv: Option<ID3D11RenderTargetView>,
     pipeline: Option<Pipeline>,
+    overlay: Option<Overlay>,
 }
 
 fn create_device(
@@ -138,7 +151,7 @@ impl Presenter {
         unsafe {
             let _ = factory.MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
         }
-        Ok(Self { device, context, swap_chain, size, rtv: None, pipeline: None })
+        Ok(Self { device, context, swap_chain, size, rtv: None, pipeline: None, overlay: None })
     }
 
     pub fn device(&self) -> &ID3D11Device {
@@ -191,8 +204,35 @@ impl Presenter {
         Ok(rtv)
     }
 
-    fn present(&self) -> Result<()> {
+    /// Set or clear the overlay. Takes effect on the next present.
+    pub fn set_overlay(&mut self, overlay: Option<Overlay>) {
+        self.overlay = overlay;
+    }
+
+    pub fn has_overlay(&self) -> bool {
+        self.overlay.is_some()
+    }
+
+    fn present(&mut self) -> Result<()> {
+        if let Some(ov) = self.overlay.take() {
+            let result = self.draw_overlay(&ov);
+            self.overlay = Some(ov);
+            result?;
+        }
         unsafe { self.swap_chain.Present(1, DXGI_PRESENT(0)).ok() }
+    }
+
+    fn draw_overlay(&mut self, ov: &Overlay) -> Result<()> {
+        let rtv = self.back_buffer_rtv()?;
+        let context = self.context.clone();
+        let p = self.pipeline()?;
+        let (ps, blend) = (p.ps_overlay.clone(), p.blend.clone());
+        unsafe { context.OMSetBlendState(&blend, None, 0xFFFF_FFFF) };
+        let size = Size { width: ov.texture.width, height: ov.texture.height };
+        let result =
+            self.draw_at(&rtv, ov.x, ov.y, size, Some(&ps), &[Some(ov.texture.srv.clone())], [1.0, 1.0, 0.0, 0.0]);
+        unsafe { context.OMSetBlendState(None, None, 0xFFFF_FFFF) };
+        result
     }
 
     /// Fill the window with one colour (RGBA, 0 to 1) and present.
@@ -225,15 +265,31 @@ impl Presenter {
         let vs_code = shaders::compile(shaders::BUILTIN, "vs_main", "vs_4_0").map_err(fail)?;
         let blit_code = shaders::compile(shaders::BUILTIN, "ps_blit", "ps_4_0").map_err(fail)?;
         let nv12_code = shaders::compile(shaders::BUILTIN, "ps_nv12", "ps_4_0").map_err(fail)?;
+        let overlay_code = shaders::compile(shaders::BUILTIN, "ps_overlay", "ps_4_0").map_err(fail)?;
         let mut vs = None;
         let mut ps_blit = None;
         let mut ps_nv12 = None;
+        let mut ps_overlay = None;
+        let mut blend = None;
         let mut sampler = None;
         let mut constants = None;
         unsafe {
             self.device.CreateVertexShader(&vs_code, None, Some(&mut vs))?;
             self.device.CreatePixelShader(&blit_code, None, Some(&mut ps_blit))?;
             self.device.CreatePixelShader(&nv12_code, None, Some(&mut ps_nv12))?;
+            self.device.CreatePixelShader(&overlay_code, None, Some(&mut ps_overlay))?;
+            let mut bd = D3D11_BLEND_DESC::default();
+            bd.RenderTarget[0] = D3D11_RENDER_TARGET_BLEND_DESC {
+                BlendEnable: true.into(),
+                SrcBlend: D3D11_BLEND_ONE,
+                DestBlend: D3D11_BLEND_INV_SRC_ALPHA,
+                BlendOp: D3D11_BLEND_OP_ADD,
+                SrcBlendAlpha: D3D11_BLEND_ONE,
+                DestBlendAlpha: D3D11_BLEND_INV_SRC_ALPHA,
+                BlendOpAlpha: D3D11_BLEND_OP_ADD,
+                RenderTargetWriteMask: D3D11_COLOR_WRITE_ENABLE_ALL.0 as u8,
+            };
+            self.device.CreateBlendState(&bd, Some(&mut blend))?;
             let sd = D3D11_SAMPLER_DESC {
                 Filter: D3D11_FILTER_MIN_MAG_MIP_LINEAR,
                 AddressU: D3D11_TEXTURE_ADDRESS_CLAMP,
@@ -256,6 +312,8 @@ impl Presenter {
             vs: vs.ok_or_else(missing)?,
             ps_blit: ps_blit.ok_or_else(missing)?,
             ps_nv12: ps_nv12.ok_or_else(missing)?,
+            ps_overlay: ps_overlay.ok_or_else(missing)?,
+            blend: blend.ok_or_else(missing)?,
             sampler: sampler.ok_or_else(missing)?,
             constants: constants.ok_or_else(missing)?,
         })
@@ -271,6 +329,21 @@ impl Presenter {
         views: &[Option<ID3D11ShaderResourceView>],
         uv_transform: [f32; 4],
     ) -> Result<()> {
+        self.draw_at(target, 0, 0, target_size, ps, views, uv_transform)
+    }
+
+    /// Draw into the rectangle at `x`, `y` of size `size` within `target`.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_at(
+        &mut self,
+        target: &ID3D11RenderTargetView,
+        x: i32,
+        y: i32,
+        target_size: Size,
+        ps: Option<&ID3D11PixelShader>,
+        views: &[Option<ID3D11ShaderResourceView>],
+        uv_transform: [f32; 4],
+    ) -> Result<()> {
         let context = self.context.clone();
         let p = self.pipeline()?;
         let ps = ps.unwrap_or(&p.ps_blit);
@@ -278,8 +351,8 @@ impl Presenter {
             context.UpdateSubresource(&p.constants, 0, None, uv_transform.as_ptr().cast(), 0, 0);
             context.OMSetRenderTargets(Some(&[Some(target.clone())]), None);
             context.RSSetViewports(Some(&[D3D11_VIEWPORT {
-                TopLeftX: 0.0,
-                TopLeftY: 0.0,
+                TopLeftX: x as f32,
+                TopLeftY: y as f32,
                 Width: target_size.width as f32,
                 Height: target_size.height as f32,
                 MinDepth: 0.0,

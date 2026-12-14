@@ -20,6 +20,8 @@ mod players;
 #[cfg(windows)]
 mod tray;
 #[cfg(windows)]
+mod widgets;
+#[cfg(windows)]
 mod worker;
 
 #[cfg(windows)]

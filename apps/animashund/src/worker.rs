@@ -6,7 +6,10 @@
 //! still image, it blocks with no timeout and costs nothing.
 
 use crate::log;
-use crate::players::{Animated, still};
+use crate::players::Animated;
+use crate::players::still::{self, Still};
+use crate::widgets::clock;
+use animashun_core::config::ClockConfig;
 use animashun_core::manifest::{Wallpaper, WallpaperKind};
 use animashun_core::policy::Playback;
 use animashun_platform_win::SendHwnd;
@@ -17,6 +20,7 @@ use std::time::Instant;
 
 pub enum Command {
     Show { wallpaper: Option<Wallpaper>, render_scale: f32 },
+    Clock(Option<ClockConfig>),
     Playback(Playback),
     Stop,
 }
@@ -57,34 +61,77 @@ struct Renderer {
     presenter: Option<Presenter>,
     wallpaper: Option<Wallpaper>,
     animated: Option<Box<dyn Animated>>,
+    still: Option<Still>,
+    render_scale: f32,
     playback: Playback,
     /// When the next frame is due; `None` while nothing animates.
     due: Option<Instant>,
+    clock: Option<ClockConfig>,
+    /// When the clock next changes; `None` while paused or disabled.
+    clock_due: Option<Instant>,
 }
 
 impl Renderer {
     fn new(hwnd: SendHwnd, size: Size) -> Self {
-        Self { hwnd, size, presenter: None, wallpaper: None, animated: None, playback: Playback::Pause, due: None }
+        Self {
+            hwnd,
+            size,
+            presenter: None,
+            wallpaper: None,
+            animated: None,
+            still: None,
+            render_scale: 0.5,
+            playback: Playback::Pause,
+            due: None,
+            clock: None,
+            clock_due: None,
+        }
     }
 
     fn run(mut self, rx: Receiver<Command>) {
         loop {
-            let cmd = match self.due {
+            let wake = match (self.due, self.clock_due) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+            let cmd = match wake {
                 None => match rx.recv() {
                     Ok(c) => c,
                     Err(_) => break,
                 },
-                Some(due) => match rx.recv_timeout(due.saturating_duration_since(Instant::now())) {
+                Some(at) => match rx.recv_timeout(at.saturating_duration_since(Instant::now())) {
                     Ok(c) => c,
                     Err(RecvTimeoutError::Timeout) => {
-                        self.tick();
+                        let now = Instant::now();
+                        if self.clock_due.is_some_and(|t| t <= now) {
+                            self.tick_clock();
+                        }
+                        if self.due.is_some_and(|t| t <= now) {
+                            self.tick();
+                        }
                         continue;
                     }
                     Err(RecvTimeoutError::Disconnected) => break,
                 },
             };
             match cmd {
-                Command::Show { wallpaper, render_scale } => self.show(wallpaper, render_scale),
+                Command::Show { wallpaper, render_scale } => {
+                    self.render_scale = render_scale;
+                    self.show(wallpaper);
+                }
+                Command::Clock(cfg) => {
+                    let changed = cfg != self.clock;
+                    let needs_base = cfg.is_some() != self.clock.is_some();
+                    self.clock = cfg;
+                    if changed {
+                        if needs_base && self.animated.is_none() {
+                            // Re-show so a still image is kept (or freed) on the GPU.
+                            self.show(self.wallpaper.clone());
+                        } else {
+                            self.refresh_clock(true);
+                        }
+                    }
+                }
                 Command::Playback(p) => self.set_playback(p),
                 Command::Stop => break,
             }
@@ -107,13 +154,20 @@ impl Renderer {
         Some(own.map_or(fps_cap, |o| o.min(fps_cap)).max(1))
     }
 
-    fn show(&mut self, wallpaper: Option<Wallpaper>, render_scale: f32) {
+    fn show(&mut self, wallpaper: Option<Wallpaper>) {
         self.animated = None;
+        self.still = None;
         self.due = None;
         self.wallpaper = wallpaper;
         let size = self.size;
+        let render_scale = self.render_scale;
+        let keep = self.clock.is_some();
         let wp = self.wallpaper.clone();
-        let Some(presenter) = self.presenter() else { return };
+        if self.presenter().is_none() {
+            return;
+        }
+        self.update_overlay();
+        let Some(presenter) = self.presenter.as_mut() else { return };
 
         let animated = match wp.as_ref() {
             Some(wp) => {
@@ -125,14 +179,17 @@ impl Renderer {
         match animated {
             Ok(Some(a)) => self.animated = Some(a),
             Ok(None) => {
-                still::show(presenter, size, wp.as_ref());
+                self.still = Some(still::show(presenter, size, wp.as_ref(), keep));
                 presenter.trim();
             }
             Err(e) => {
                 log!("{}: {e}", wp.as_ref().map(|w| w.entry_path().display().to_string()).unwrap_or_default());
-                still::show_fallback(presenter, size, wp.as_ref());
+                self.still = Some(still::show_fallback(presenter, size, wp.as_ref(), keep));
                 presenter.trim();
             }
+        }
+        if self.playback.is_playing() {
+            self.clock_due = self.clock.as_ref().map(|_| clock::next_due(Instant::now()));
         }
         if self.animated.is_some() && self.playback.is_playing() {
             self.start();
@@ -159,16 +216,20 @@ impl Renderer {
                 }
                 if !was_playing {
                     self.start();
+                    // The clock may be stale after a pause.
+                    self.refresh_clock(true);
                 }
             }
             Playback::Pause => {
                 self.due = None;
+                self.clock_due = None;
                 if let Some(a) = self.animated.as_mut() {
                     a.pause();
                 }
             }
             Playback::DeepSleep => {
                 self.due = None;
+                self.clock_due = None;
                 if let Some(a) = self.animated.as_mut() {
                     a.pause();
                     a.release();
@@ -192,9 +253,39 @@ impl Renderer {
                 self.animated = None;
                 self.due = None;
                 let size = self.size;
-                still::show_fallback(p, size, self.wallpaper.as_ref());
+                let keep = self.clock.is_some();
+                self.still = Some(still::show_fallback(p, size, self.wallpaper.as_ref(), keep));
             }
         }
+    }
+
+    /// Rebuild the overlay texture for the current minute (or remove it).
+    fn update_overlay(&mut self) {
+        let size = self.size;
+        let cfg = self.clock.clone();
+        if let Some(p) = self.presenter.as_mut() {
+            let overlay = cfg.as_ref().and_then(|c| clock::build(p, c, size));
+            p.set_overlay(overlay);
+        }
+    }
+
+    /// Update the overlay and, for a still wallpaper, present it again.
+    /// Animated wallpapers pick the overlay up with their next frame.
+    fn refresh_clock(&mut self, force: bool) {
+        if !self.playback.is_playing() && !force {
+            return;
+        }
+        self.update_overlay();
+        if self.animated.is_none()
+            && let (Some(still), Some(p)) = (self.still.as_ref(), self.presenter.as_mut())
+        {
+            still.redraw(p);
+        }
+        self.clock_due = (self.clock.is_some() && self.playback.is_playing()).then(|| clock::next_due(Instant::now()));
+    }
+
+    fn tick_clock(&mut self) {
+        self.refresh_clock(false);
     }
 }
 

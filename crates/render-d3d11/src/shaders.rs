@@ -34,6 +34,11 @@ float4 ps_blit(VOut i) : SV_Target {
     return float4(tex0.Sample(samp, i.uv * uv_transform.xy + uv_transform.zw).rgb, 1.0);
 }
 
+// Premultiplied-alpha overlay (widgets), drawn with blending on.
+float4 ps_overlay(VOut i) : SV_Target {
+    return tex0.Sample(samp, i.uv);
+}
+
 // NV12 from the video decoder: BT.709, limited range.
 float4 ps_nv12(VOut i) : SV_Target {
     float2 uv = i.uv * uv_transform.xy + uv_transform.zw;

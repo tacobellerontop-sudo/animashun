@@ -281,13 +281,21 @@ impl App {
         window::place(hwnd, host.screen_to_client(monitor.bounds))?;
         let worker = Worker::spawn(&monitor.id, SendHwnd::new(hwnd), size_of_rect(monitor.bounds));
         let wallpaper = load_wallpaper(self.config.wallpapers.for_monitor(&monitor.id));
+        worker.send(Command::Clock(self.clock_config()));
         worker.send(Command::Show { wallpaper: wallpaper.clone(), render_scale: self.config.playback.render_scale });
         log!("monitor {} at {:?}", monitor.id, monitor.bounds);
         Ok(Screen { monitor, hwnd, worker, wallpaper, playback: Playback::Pause, reason: Reason::Visible })
     }
 
+    fn clock_config(&self) -> Option<animashun_core::config::ClockConfig> {
+        let c = &self.config.widgets.clock;
+        c.enabled.then(|| c.clone())
+    }
+
     fn reload_wallpapers(&mut self) {
+        let clock = self.clock_config();
         for s in &mut self.screens {
+            s.worker.send(Command::Clock(clock.clone()));
             s.wallpaper = load_wallpaper(self.config.wallpapers.for_monitor(&s.monitor.id));
             s.worker.send(Command::Show {
                 wallpaper: s.wallpaper.clone(),

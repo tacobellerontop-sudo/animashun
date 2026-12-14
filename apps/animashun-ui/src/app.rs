@@ -1,4 +1,4 @@
-use animashun_core::config::{AppAction, AppRule, BatteryAction, DisplayPauseMode};
+use animashun_core::config::{AppAction, AppRule, BatteryAction, Corner, DisplayPauseMode};
 use animashun_core::ipc::{self, MonitorStatus, Request, Response};
 use animashun_core::{Config, Wallpaper};
 use eframe::egui::{self, Color32, RichText};
@@ -20,6 +20,7 @@ enum Tab {
     Wallpapers,
     Performance,
     Pausing,
+    Widgets,
 }
 
 pub struct Settings {
@@ -147,6 +148,7 @@ impl Settings {
             ui.selectable_value(&mut self.tab, Tab::Wallpapers, "Wallpapers");
             ui.selectable_value(&mut self.tab, Tab::Performance, "Performance");
             ui.selectable_value(&mut self.tab, Tab::Pausing, "Pausing");
+            ui.selectable_value(&mut self.tab, Tab::Widgets, "Widgets");
         });
         ui.separator();
     }
@@ -253,6 +255,33 @@ impl Settings {
         ui.add(egui::Slider::new(&mut p.debounce_ms, 50..=1000).text("Reaction delay (ms)"));
     }
 
+    fn widgets_tab(&mut self, ui: &mut egui::Ui) {
+        let c = &mut self.config.widgets.clock;
+        ui.heading("Clock and date");
+        ui.checkbox(&mut c.enabled, "Show a clock on the wallpaper");
+        ui.add_enabled_ui(c.enabled, |ui| {
+            ui.checkbox(&mut c.hour_24, "24-hour time");
+            ui.checkbox(&mut c.show_date, "Show the date under the time");
+            ui.horizontal(|ui| {
+                ui.label("Position:");
+                for (corner, label) in [
+                    (Corner::TopLeft, "top left"),
+                    (Corner::TopRight, "top right"),
+                    (Corner::BottomLeft, "bottom left"),
+                    (Corner::BottomRight, "bottom right"),
+                    (Corner::Center, "center"),
+                ] {
+                    ui.radio_value(&mut c.position, corner, label);
+                }
+            });
+            ui.add(egui::Slider::new(&mut c.scale, 0.5..=2.0).text("Size"));
+            ui.add(egui::Slider::new(&mut c.opacity, 0.2..=1.0).text("Opacity"));
+        });
+        ui.label(
+            RichText::new("The clock is redrawn once a minute and not at all while the wallpaper is paused.").weak(),
+        );
+    }
+
     fn pausing_tab(&mut self, ui: &mut egui::Ui) {
         let p = &mut self.config.pause;
         ui.checkbox(&mut p.pause_on_fullscreen, "Pause when a fullscreen app or game is running");
@@ -323,6 +352,7 @@ impl eframe::App for Settings {
                 Tab::Wallpapers => self.wallpapers_tab(ui),
                 Tab::Performance => self.performance_tab(ui),
                 Tab::Pausing => self.pausing_tab(ui),
+                Tab::Widgets => self.widgets_tab(ui),
             }
             if let Some((msg, is_error)) = &self.message {
                 ui.add_space(8.0);

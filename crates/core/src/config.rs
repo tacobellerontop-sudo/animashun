@@ -12,6 +12,45 @@ pub struct Config {
     pub pause: PauseConfig,
     pub wallpapers: WallpaperAssignments,
     pub library: Library,
+    pub widgets: Widgets,
+}
+
+/// Overlays drawn on top of every wallpaper.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct Widgets {
+    pub clock: ClockConfig,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Corner {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+    Center,
+}
+
+/// A clock and date in a corner of each monitor. It is redrawn once a
+/// minute, and not at all while the wallpaper is paused.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ClockConfig {
+    pub enabled: bool,
+    pub hour_24: bool,
+    pub show_date: bool,
+    pub position: Corner,
+    /// Size relative to the default (0.5 to 2.0).
+    pub scale: f32,
+    /// Text opacity, 0.2 to 1.0.
+    pub opacity: f32,
+}
+
+impl Default for ClockConfig {
+    fn default() -> Self {
+        Self { enabled: true, hour_24: true, show_date: true, position: Corner::TopRight, scale: 1.0, opacity: 0.9 }
+    }
 }
 
 /// Wallpapers the user added in the settings app, in the order added.
@@ -181,6 +220,9 @@ impl Config {
         p.fps_cap = p.fps_cap.clamp(1, 240);
         p.render_scale = if p.render_scale.is_finite() { p.render_scale.clamp(0.25, 1.0) } else { 0.5 };
         p.debounce_ms = p.debounce_ms.clamp(16, 2000);
+        let c = &mut self.widgets.clock;
+        c.scale = if c.scale.is_finite() { c.scale.clamp(0.5, 2.0) } else { 1.0 };
+        c.opacity = if c.opacity.is_finite() { c.opacity.clamp(0.2, 1.0) } else { 0.9 };
         let t = &mut self.pause.covered_threshold;
         *t = if t.is_finite() { t.clamp(0.5, 1.0) } else { 0.95 };
     }
