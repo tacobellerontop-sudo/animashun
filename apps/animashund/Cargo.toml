@@ -1,0 +1,34 @@
+[package]
+name = "animashund"
+description = "Animashun's always-on core process: tray, pause policy and renderers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+animashun-core.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+animashun-platform-win.workspace = true
+animashun-render-d3d11.workspace = true
+image = { workspace = true, features = ["gif", "bmp"] }
+tray-icon.workspace = true
+
+[target.'cfg(windows)'.dependencies.windows]
+workspace = true
+features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_LibraryLoader",
+    "Win32_System_IO",
+    "Win32_System_Pipes",
+    "Win32_System_RemoteDesktop",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+]
+
+[lints]
+workspace = true
