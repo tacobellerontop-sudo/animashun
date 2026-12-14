@@ -111,6 +111,7 @@ dependencies = [
  "animashun-core",
  "eframe",
  "rfd",
+ "windows",
 ]
 
 [[package]]

@@ -1,9 +1,13 @@
 use animashun_core::config::{AppAction, AppRule, BatteryAction, Corner, DisplayPauseMode};
 use animashun_core::ipc::{self, MonitorStatus, Request, Response};
+use animashun_core::manifest::WallpaperKind;
 use animashun_core::{Config, Wallpaper};
 use eframe::egui::{self, Color32, RichText};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+
+use crate::thumbs::Thumbnails;
 
 const STATUS_REFRESH: Duration = Duration::from_secs(2);
 
@@ -13,6 +17,30 @@ fn config_path() -> PathBuf {
         .unwrap_or_else(std::env::temp_dir)
         .join("animashun")
         .join("config.toml")
+}
+
+#[derive(Clone)]
+struct Info {
+    title: String,
+    kind: Option<WallpaperKind>,
+    description: Option<String>,
+    credit: Option<String>,
+    /// The file to take the thumbnail from.
+    preview: PathBuf,
+    ok: bool,
+}
+
+impl Info {
+    fn kind_label(&self) -> &'static str {
+        match self.kind {
+            Some(WallpaperKind::Image) => "Picture",
+            Some(WallpaperKind::AnimatedImage) => "Animated image",
+            Some(WallpaperKind::Video) => "Video",
+            Some(WallpaperKind::Shader) => "Shader",
+            Some(WallpaperKind::Web) => "Web page",
+            None => "Missing",
+        }
+    }
 }
 
 #[derive(PartialEq, Eq, Clone, Copy)]
@@ -34,10 +62,13 @@ pub struct Settings {
     message: Option<(String, bool)>,
     new_rule: String,
     new_rule_action: AppAction,
+    selected: Option<usize>,
+    infos: HashMap<PathBuf, Info>,
+    thumbs: Thumbnails,
 }
 
 impl Settings {
-    pub fn load() -> Self {
+    pub fn load(ctx: &egui::Context) -> Self {
         let path = config_path();
         let (config, message) = match Config::load(&path) {
             Ok(c) => (c, None),
@@ -54,6 +85,9 @@ impl Settings {
             message,
             new_rule: String::new(),
             new_rule_action: AppAction::Pause,
+            selected: None,
+            infos: HashMap::new(),
+            thumbs: Thumbnails::new(ctx),
         }
     }
 
@@ -96,7 +130,10 @@ impl Settings {
 
     fn add_to_library(&mut self, path: PathBuf) {
         match Wallpaper::load(&path) {
-            Ok(_) if !self.config.library.items.contains(&path) => self.config.library.items.push(path),
+            Ok(_) if !self.config.library.items.contains(&path) => {
+                self.config.library.items.push(path);
+                self.selected = Some(self.config.library.items.len() - 1);
+            }
             Ok(_) => {}
             Err(e) => self.message = Some((e.to_string(), true)),
         }
@@ -158,11 +195,27 @@ impl Settings {
         if self.monitors.is_empty() {
             ui.label("No monitors reported. Is the background process running?");
         }
+        let monitors = self.monitors.clone();
         egui::Grid::new("monitors").striped(true).num_columns(3).show(ui, |ui| {
-            for m in &self.monitors {
-                ui.label(&m.id);
+            for m in &monitors {
+                match &m.wallpaper {
+                    Some(p) => {
+                        let info = self.info(p);
+                        self.thumbnail(ui, &info, egui::vec2(96.0, 54.0));
+                        ui.vertical(|ui| {
+                            ui.label(RichText::new(&m.id).strong());
+                            ui.label(&info.title);
+                        });
+                    }
+                    None => {
+                        ui.label("");
+                        ui.vertical(|ui| {
+                            ui.label(RichText::new(&m.id).strong());
+                            ui.label(RichText::new("No wallpaper").weak());
+                        });
+                    }
+                }
                 ui.label(format!("{} ({})", m.playback, m.reason));
-                ui.label(m.wallpaper.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "(none)".into()));
                 ui.end_row();
             }
         });
@@ -193,41 +246,164 @@ impl Settings {
         let monitors: Vec<String> = self.monitors.iter().map(|m| m.id.clone()).collect();
         let mut action: Option<(PathBuf, Option<String>)> = None;
         let mut remove: Option<usize> = None;
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            for (i, path) in self.config.library.items.iter().enumerate() {
-                let (title, kind) = match Wallpaper::load(path) {
-                    Ok(w) => (w.manifest.title.clone(), format!("{:?}", w.kind())),
-                    Err(_) => (path.display().to_string(), "missing".into()),
-                };
+        let items = self.config.library.items.clone();
+        if self.selected.is_some_and(|i| i >= items.len()) {
+            self.selected = None;
+        }
+
+        // The selected wallpaper, larger, with its details and actions.
+        if let Some(i) = self.selected {
+            let path = &items[i];
+            let info = self.info(path);
+            ui.add_space(6.0);
+            egui::Frame::group(ui.style()).show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(title).strong());
-                    ui.label(RichText::new(kind).weak());
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Remove").clicked() {
-                            remove = Some(i);
+                    self.thumbnail(ui, &info, egui::vec2(320.0, 180.0));
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new(&info.title).heading());
+                        ui.label(RichText::new(info.kind_label()).weak());
+                        if let Some(d) = &info.description {
+                            ui.label(d);
                         }
-                        if monitors.len() > 1 {
-                            ui.menu_button("Set on…", |ui| {
+                        if let Some(a) = &info.credit {
+                            ui.label(RichText::new(a).weak().small());
+                        }
+                        ui.label(RichText::new(path.display().to_string()).weak().small());
+                        ui.add_space(8.0);
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.add_enabled(info.ok, egui::Button::new("Set on all monitors")).clicked() {
+                                action = Some((path.clone(), None));
+                            }
+                            if monitors.len() > 1 {
                                 for m in &monitors {
-                                    if ui.button(m).clicked() {
+                                    if ui.add_enabled(info.ok, egui::Button::new(format!("Set on {m}"))).clicked() {
                                         action = Some((path.clone(), Some(m.clone())));
-                                        ui.close();
                                     }
                                 }
-                            });
-                        }
-                        if ui.button("Set on all").clicked() {
-                            action = Some((path.clone(), None));
-                        }
+                            }
+                            if ui.button("Remove from library").clicked() {
+                                remove = Some(i);
+                            }
+                        });
                     });
                 });
+            });
+        }
+
+        // Every wallpaper in the library as a card; click one to select it.
+        ui.add_space(6.0);
+        let card = egui::vec2(160.0, 90.0);
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for (i, path) in items.iter().enumerate() {
+                    let info = self.info(path);
+                    let selected = self.selected == Some(i);
+                    let response = ui
+                        .vertical(|ui| {
+                            ui.set_width(card.x);
+                            self.thumbnail(ui, &info, card);
+                            ui.add(egui::Label::new(RichText::new(&info.title).strong()).truncate());
+                            ui.label(RichText::new(info.kind_label()).weak().small());
+                        })
+                        .response
+                        .interact(egui::Sense::click());
+                    if selected {
+                        ui.painter().rect_stroke(
+                            response.rect.expand(3.0),
+                            4.0,
+                            ui.visuals().selection.stroke,
+                            egui::StrokeKind::Outside,
+                        );
+                    }
+                    if response.clicked() {
+                        self.selected = Some(i);
+                    }
+                    if response.double_clicked() && info.ok {
+                        action = Some((path.clone(), None));
+                    }
+                }
+            });
+            if items.is_empty() {
+                ui.label(
+                    RichText::new("Your library is empty. Add a picture, video, GIF or shader, or a package folder.")
+                        .weak(),
+                );
             }
         });
         if let Some(i) = remove {
             self.config.library.items.remove(i);
+            self.selected = None;
         }
         if let Some((path, monitor)) = action {
             self.set_wallpaper(&path, monitor);
+        }
+    }
+
+    /// Title, kind and preview source for a library entry, cached.
+    fn info(&mut self, path: &Path) -> Info {
+        if let Some(i) = self.infos.get(path) {
+            return i.clone();
+        }
+        let info = match Wallpaper::load(path) {
+            Ok(w) => {
+                let m = &w.manifest;
+                let credit = match (&m.author, &m.license) {
+                    (Some(a), Some(l)) => Some(format!("By {a}, {l}")),
+                    (Some(a), None) => Some(format!("By {a}")),
+                    (None, Some(l)) => Some(l.clone()),
+                    (None, None) => None,
+                };
+                Info {
+                    title: m.title.clone(),
+                    kind: Some(w.kind()),
+                    description: m.description.clone(),
+                    credit,
+                    preview: w.preview_path().unwrap_or_else(|| w.entry_path()),
+                    ok: true,
+                }
+            }
+            Err(e) => Info {
+                title: path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into()),
+                kind: None,
+                description: Some(e.to_string()),
+                credit: None,
+                preview: path.to_owned(),
+                ok: false,
+            },
+        };
+        self.infos.insert(path.to_owned(), info.clone());
+        info
+    }
+
+    fn thumbnail(&mut self, ui: &mut egui::Ui, info: &Info, size: egui::Vec2) {
+        let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 4.0, Color32::from_gray(24));
+        // Shaders have no shell thumbnail unless the package has a preview.
+        // Shader sources have no shell thumbnail; packages can add a preview.
+        let is_source = info.preview.extension().and_then(|e| WallpaperKind::from_extension(&e.to_string_lossy()))
+            == Some(WallpaperKind::Shader);
+        let texture = if is_source { None } else { self.thumbs.get(ui.ctx(), &info.preview).cloned() };
+        match texture {
+            Some(t) => {
+                // Cover-fit: fill the card, cropping the long side.
+                let [w, h] = t.resolution().map(|v| v as f32);
+                let (sx, sy) = (rect.width() / w, rect.height() / h);
+                let scale = sx.max(sy);
+                let (uw, uh) = (rect.width() / (w * scale), rect.height() / (h * scale));
+                let uv = egui::Rect::from_center_size(egui::pos2(0.5, 0.5), egui::vec2(uw, uh));
+                painter.image(t.id(), rect, uv, Color32::WHITE);
+            }
+            None => {
+                let text = if self.thumbs.is_loading(&info.preview) { "…" } else { info.kind_label() };
+                painter.text(
+                    rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    text,
+                    egui::FontId::proportional(14.0),
+                    ui.visuals().weak_text_color(),
+                );
+            }
         }
     }
 
