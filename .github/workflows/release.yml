@@ -56,4 +56,4 @@ jobs:
           # On a manual run, gh creates the tag on the commit this run built.
           $ghArgs = @("${{ steps.version.outputs.tag }}") + $files + @('--title', "Animashun $v", '--generate-notes', '--target', "${{ github.sha }}")
           if ($v -match '-') { $ghArgs += '--prerelease' }
-          gh release create @args
+          gh release create @ghArgs
