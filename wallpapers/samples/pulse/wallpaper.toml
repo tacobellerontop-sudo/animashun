@@ -1,0 +1,10 @@
+title = "Pulse"
+kind = "shader"
+entry = "pulse.glsl"
+author = "Animashun contributors"
+license = "CC0-1.0"
+description = "Music visualiser. A ring of the spectrum that pulses with the bass."
+
+[defaults]
+fps_cap = 30
+render_scale = 0.5

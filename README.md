@@ -31,8 +31,9 @@ images and two animated kinds have been confirmed on a real desktop.
 | Clock and date widget over any wallpaper, redrawn once a minute | |
 
 Try the samples: `animashun set wallpapers\samples\plasma` (shader),
-`...\equalizer` (music visualiser), `...\ripples` (GIF) or `...\dusk`
-(still image).
+`...\equalizer`, `...\pulse` or `...\aurora-bars` (music visualisers),
+`...\ripples` (GIF) or `...\dusk` (still image). The samples also show up
+in the settings library as built-ins.
 
 ## Use
 

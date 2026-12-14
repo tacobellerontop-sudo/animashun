@@ -19,6 +19,29 @@ fn config_path() -> PathBuf {
         .join("config.toml")
 }
 
+/// Package folders in `wallpapers/samples` next to the executables (or
+/// above them, for a development build in `target/release`).
+fn bundled_wallpapers() -> Vec<PathBuf> {
+    let Some(exe) = std::env::current_exe().ok() else { return Vec::new() };
+    let Some(dir) = exe.ancestors().skip(1).map(|a| a.join("wallpapers").join("samples")).find(|d| d.is_dir()) else {
+        return Vec::new();
+    };
+    let mut found: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.join("wallpaper.toml").is_file())
+        .collect();
+    // Visualisers first: they are what people look for.
+    found.sort_by_key(|p| {
+        let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        (!VISUALISERS.contains(&name.as_str()), name)
+    });
+    found
+}
+
+const VISUALISERS: &[&str] = &["equalizer", "pulse", "aurora-bars"];
+
 #[derive(Clone)]
 struct Info {
     title: String,
@@ -63,6 +86,8 @@ pub struct Settings {
     new_rule: String,
     new_rule_action: AppAction,
     selected: Option<usize>,
+    /// The sample wallpapers shipped next to the app.
+    bundled: Vec<PathBuf>,
     infos: HashMap<PathBuf, Info>,
     thumbs: Thumbnails,
 }
@@ -86,6 +111,7 @@ impl Settings {
             new_rule: String::new(),
             new_rule_action: AppAction::Pause,
             selected: None,
+            bundled: bundled_wallpapers(),
             infos: HashMap::new(),
             thumbs: Thumbnails::new(ctx),
         }
@@ -132,7 +158,7 @@ impl Settings {
         match Wallpaper::load(&path) {
             Ok(_) if !self.config.library.items.contains(&path) => {
                 self.config.library.items.push(path);
-                self.selected = Some(self.config.library.items.len() - 1);
+                self.selected = Some(self.bundled.len() + self.config.library.items.len() - 1);
             }
             Ok(_) => {}
             Err(e) => self.message = Some((e.to_string(), true)),
@@ -246,7 +272,9 @@ impl Settings {
         let monitors: Vec<String> = self.monitors.iter().map(|m| m.id.clone()).collect();
         let mut action: Option<(PathBuf, Option<String>)> = None;
         let mut remove: Option<usize> = None;
-        let items = self.config.library.items.clone();
+        // Built-in samples come first and can't be removed.
+        let builtin = self.bundled.len();
+        let items: Vec<PathBuf> = self.bundled.iter().chain(&self.config.library.items).cloned().collect();
         if self.selected.is_some_and(|i| i >= items.len()) {
             self.selected = None;
         }
@@ -281,8 +309,8 @@ impl Settings {
                                     }
                                 }
                             }
-                            if ui.button("Remove from library").clicked() {
-                                remove = Some(i);
+                            if i >= builtin && ui.button("Remove from library").clicked() {
+                                remove = Some(i - builtin);
                             }
                         });
                     });
@@ -303,7 +331,12 @@ impl Settings {
                             ui.set_width(card.x);
                             self.thumbnail(ui, &info, card);
                             ui.add(egui::Label::new(RichText::new(&info.title).strong()).truncate());
-                            ui.label(RichText::new(info.kind_label()).weak().small());
+                            let kind = if i < builtin {
+                                format!("{} · built-in", info.kind_label())
+                            } else {
+                                info.kind_label().to_owned()
+                            };
+                            ui.label(RichText::new(kind).weak().small());
                         })
                         .response
                         .interact(egui::Sense::click());
