@@ -1,0 +1,15 @@
+[package]
+name = "animashun"
+description = "Command-line control for the Animashun wallpaper engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+animashun-core.workspace = true
+animashun-shader = { workspace = true, features = ["translate"] }
+
+[lints]
+workspace = true

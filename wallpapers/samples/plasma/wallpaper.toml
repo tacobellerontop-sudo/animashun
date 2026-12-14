@@ -1,0 +1,9 @@
+title = "Plasma"
+kind = "shader"
+entry = "plasma.glsl"
+author = "Animashun contributors"
+license = "CC0-1.0"
+
+[defaults]
+fps_cap = 30
+render_scale = 0.5

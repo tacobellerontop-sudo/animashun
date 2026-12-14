@@ -1,0 +1,8 @@
+title = "Ripples"
+kind = "animated-image"
+entry = "ripples.gif"
+author = "Animashun contributors"
+license = "CC0-1.0"
+
+[defaults]
+fps_cap = 20

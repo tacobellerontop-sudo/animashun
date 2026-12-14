@@ -1,0 +1,51 @@
+name: Release
+
+# Push a tag like v0.1.0 to build and publish a GitHub Release with the
+# installer and a portable zip. The tag must match the Cargo version.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check the tag matches the Cargo version
+        id: version
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $version = $tag.TrimStart('v')
+          $cargo = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          if ($version -ne $cargo) { throw "Tag $tag does not match Cargo.toml version $cargo" }
+          "version=$version" >> $env:GITHUB_OUTPUT
+      - run: cargo test --workspace
+      - run: cargo build --release --workspace
+      # Rebuild the core alone so the shader translator stays out of it.
+      - run: cargo build --release -p animashund
+      - name: Check binary size budget
+        shell: pwsh
+        run: |
+          $size = (Get-Item target/release/animashund.exe).Length
+          if ($size -gt 3MB) { throw "animashund.exe is over the 3 MB budget" }
+      - name: Package and build the installer
+        shell: pwsh
+        run: installer/package.ps1 -Version ${{ steps.version.outputs.version }}
+      - name: Publish the release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $v = "${{ steps.version.outputs.version }}"
+          $files = Get-ChildItem installer/Output | ForEach-Object { $_.FullName }
+          $ghArgs = @("${{ github.ref_name }}") + $files + @('--title', "Animashun $v", '--generate-notes')
+          if ($v -match '-') { $ghArgs += '--prerelease' }
+          gh release create @args

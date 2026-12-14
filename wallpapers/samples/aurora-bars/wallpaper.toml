@@ -1,0 +1,10 @@
+title = "Aurora bars"
+kind = "shader"
+entry = "aurora.wgsl"
+author = "Animashun contributors"
+license = "CC0-1.0"
+description = "Music visualiser. Light curtains that rise with the music."
+
+[defaults]
+fps_cap = 30
+render_scale = 0.5
