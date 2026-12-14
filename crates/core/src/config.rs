@@ -1,0 +1,242 @@
+//! User configuration, stored as TOML.
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+/// The whole config file.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    pub playback: PlaybackConfig,
+    pub pause: PauseConfig,
+    pub wallpapers: WallpaperAssignments,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PlaybackConfig {
+    /// Upper bound on presents per second for animated wallpapers.
+    pub fps_cap: u32,
+    /// Render scale for shader wallpapers, 0.25 to 1.0.
+    pub render_scale: f32,
+    /// Seconds spent paused before resources are released.
+    pub deep_sleep_after_secs: u32,
+    /// Debounce applied to OS events before the policy runs, in milliseconds.
+    pub debounce_ms: u32,
+}
+
+impl Default for PlaybackConfig {
+    fn default() -> Self {
+        Self { fps_cap: 30, render_scale: 0.5, deep_sleep_after_secs: 30, debounce_ms: 250 }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DisplayPauseMode {
+    /// Only the covered monitor pauses.
+    PerDisplay,
+    /// Any covered monitor pauses all of them.
+    All,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BatteryAction {
+    Ignore,
+    HalveFps,
+    Pause,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AppAction {
+    /// Pause whenever this app is in the foreground.
+    Pause,
+    /// Keep playing even if this app is fullscreen or covers the desktop.
+    KeepPlaying,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppRule {
+    /// Executable file name, matched case-insensitively, e.g. `game.exe`.
+    pub process: String,
+    pub action: AppAction,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PauseConfig {
+    pub pause_on_fullscreen: bool,
+    pub pause_when_covered: bool,
+    /// Coverage fraction at which a monitor counts as covered.
+    pub covered_threshold: f32,
+    pub display_mode: DisplayPauseMode,
+    pub on_battery: BatteryAction,
+    pub pause_on_battery_saver: bool,
+    pub pause_on_remote_session: bool,
+    pub app_rules: Vec<AppRule>,
+}
+
+impl Default for PauseConfig {
+    fn default() -> Self {
+        Self {
+            pause_on_fullscreen: true,
+            pause_when_covered: true,
+            covered_threshold: 0.95,
+            display_mode: DisplayPauseMode::PerDisplay,
+            on_battery: BatteryAction::HalveFps,
+            pause_on_battery_saver: true,
+            pause_on_remote_session: true,
+            app_rules: Vec::new(),
+        }
+    }
+}
+
+impl PauseConfig {
+    /// The rule for `process`, matched case-insensitively.
+    pub fn app_rule(&self, process: &str) -> Option<AppAction> {
+        self.app_rules.iter().find(|r| r.process.eq_ignore_ascii_case(process)).map(|r| r.action)
+    }
+}
+
+/// Which wallpaper shows where.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct WallpaperAssignments {
+    /// Used for every monitor without its own entry.
+    pub default: Option<PathBuf>,
+    /// Monitor id to wallpaper path.
+    pub per_monitor: BTreeMap<String, PathBuf>,
+}
+
+impl WallpaperAssignments {
+    pub fn for_monitor(&self, monitor: &str) -> Option<&Path> {
+        self.per_monitor.get(monitor).or(self.default.as_ref()).map(PathBuf::as_path)
+    }
+}
+
+#[derive(Debug)]
+pub enum ConfigError {
+    Io(std::io::Error),
+    Parse(toml::de::Error),
+    Serialize(toml::ser::Error),
+}
+
+impl std::fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ConfigError::Io(e) => write!(f, "config I/O error: {e}"),
+            ConfigError::Parse(e) => write!(f, "config parse error: {e}"),
+            ConfigError::Serialize(e) => write!(f, "config write error: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for ConfigError {}
+
+impl Config {
+    pub fn from_toml(text: &str) -> Result<Self, ConfigError> {
+        let mut cfg: Config = toml::from_str(text).map_err(ConfigError::Parse)?;
+        cfg.sanitize();
+        Ok(cfg)
+    }
+
+    pub fn to_toml(&self) -> Result<String, ConfigError> {
+        toml::to_string_pretty(self).map_err(ConfigError::Serialize)
+    }
+
+    /// Load from `path`. A missing file gives the defaults.
+    pub fn load(path: &Path) -> Result<Self, ConfigError> {
+        match std::fs::read_to_string(path) {
+            Ok(text) => Self::from_toml(&text),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(ConfigError::Io(e)),
+        }
+    }
+
+    /// Write atomically: a temp file next to `path`, then a rename.
+    pub fn save(&self, path: &Path) -> Result<(), ConfigError> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(ConfigError::Io)?;
+        }
+        let tmp = path.with_extension("toml.tmp");
+        std::fs::write(&tmp, self.to_toml()?).map_err(ConfigError::Io)?;
+        std::fs::rename(&tmp, path).map_err(ConfigError::Io)
+    }
+
+    /// Clamp values a user might have typed out of range.
+    fn sanitize(&mut self) {
+        let p = &mut self.playback;
+        p.fps_cap = p.fps_cap.clamp(1, 240);
+        p.render_scale = if p.render_scale.is_finite() { p.render_scale.clamp(0.25, 1.0) } else { 0.5 };
+        p.debounce_ms = p.debounce_ms.clamp(16, 2000);
+        let t = &mut self.pause.covered_threshold;
+        *t = if t.is_finite() { t.clamp(0.5, 1.0) } else { 0.95 };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_file_gives_defaults() {
+        assert_eq!(Config::from_toml("").unwrap(), Config::default());
+    }
+
+    #[test]
+    fn round_trips() {
+        let mut cfg = Config::default();
+        cfg.pause.app_rules.push(AppRule { process: "game.exe".into(), action: AppAction::Pause });
+        cfg.wallpapers.default = Some("C:/walls/rain".into());
+        cfg.wallpapers.per_monitor.insert(r"\\.\DISPLAY2".into(), "C:/walls/sea.mp4".into());
+        let text = cfg.to_toml().unwrap();
+        assert_eq!(Config::from_toml(&text).unwrap(), cfg);
+    }
+
+    #[test]
+    fn parses_hand_written_file() {
+        let cfg = Config::from_toml(
+            r#"
+            [playback]
+            fps_cap = 24
+
+            [pause]
+            display_mode = "all"
+            on_battery = "pause"
+
+            [[pause.app_rules]]
+            process = "obs64.exe"
+            action = "keep-playing"
+            "#,
+        )
+        .unwrap();
+        assert_eq!(cfg.playback.fps_cap, 24);
+        assert_eq!(cfg.playback.render_scale, 0.5);
+        assert_eq!(cfg.pause.display_mode, DisplayPauseMode::All);
+        assert_eq!(cfg.pause.app_rule("OBS64.exe"), Some(AppAction::KeepPlaying));
+    }
+
+    #[test]
+    fn clamps_out_of_range_values() {
+        let cfg = Config::from_toml("[playback]\nfps_cap = 0\nrender_scale = 9.0").unwrap();
+        assert_eq!(cfg.playback.fps_cap, 1);
+        assert_eq!(cfg.playback.render_scale, 1.0);
+    }
+
+    #[test]
+    fn rejects_unknown_keys() {
+        assert!(Config::from_toml("[playback]\nfsp_cap = 30").is_err());
+    }
+
+    #[test]
+    fn per_monitor_falls_back_to_default() {
+        let mut w = WallpaperAssignments { default: Some("a".into()), ..Default::default() };
+        w.per_monitor.insert("M2".into(), "b".into());
+        assert_eq!(w.for_monitor("M1"), Some(Path::new("a")));
+        assert_eq!(w.for_monitor("M2"), Some(Path::new("b")));
+    }
+}
