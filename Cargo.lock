@@ -58,7 +58,7 @@ checksum = "fc7eb209b1518d6bb87b283c20095f5228ecda460da70b44f0802523dea6da04"
 
 [[package]]
 name = "animashun"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "animashun-core",
  "animashun-shader",
@@ -66,7 +66,7 @@ dependencies = [
 
 [[package]]
 name = "animashun-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -75,7 +75,7 @@ dependencies = [
 
 [[package]]
 name = "animashun-platform-win"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "animashun-core",
  "windows",
@@ -83,7 +83,7 @@ dependencies = [
 
 [[package]]
 name = "animashun-player-video"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "animashun-render-d3d11",
  "windows",
@@ -91,7 +91,7 @@ dependencies = [
 
 [[package]]
 name = "animashun-render-d3d11"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "animashun-core",
  "windows",
@@ -99,7 +99,7 @@ dependencies = [
 
 [[package]]
 name = "animashun-shader"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "animashun-render-d3d11",
  "naga",
@@ -107,7 +107,7 @@ dependencies = [
 
 [[package]]
 name = "animashun-ui"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "animashun-core",
  "eframe",
@@ -117,7 +117,7 @@ dependencies = [
 
 [[package]]
 name = "animashund"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "animashun-core",
  "animashun-platform-win",
