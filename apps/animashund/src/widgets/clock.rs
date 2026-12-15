@@ -43,15 +43,23 @@ struct Line {
     weight: i32,
 }
 
-/// Rasterise right- or left-aligned lines to premultiplied RGBA.
+#[derive(Clone, Copy, PartialEq)]
+enum Align {
+    Left,
+    Center,
+    Right,
+}
+
+/// Rasterise aligned lines to premultiplied RGBA in the clock's style.
 /// Returns `(pixels, width, height)`.
-fn rasterize(lines: &[Line], right_align: bool, opacity: f32) -> Option<(Vec<u8>, u32, u32)> {
+fn rasterize(lines: &[Line], align: Align, cfg: &ClockConfig) -> Option<(Vec<u8>, u32, u32)> {
+    let opacity = cfg.opacity;
     unsafe {
         let dc = CreateCompatibleDC(None);
         if dc.is_invalid() {
             return None;
         }
-        let face: Vec<u16> = "Segoe UI".encode_utf16().chain(std::iter::once(0)).collect();
+        let face = wide(&cfg.font);
         let fonts: Vec<_> = lines
             .iter()
             .map(|l| {
@@ -61,7 +69,7 @@ fn rasterize(lines: &[Line], right_align: bool, opacity: f32) -> Option<(Vec<u8>
                     0,
                     0,
                     l.weight,
-                    0,
+                    u32::from(cfg.italic),
                     0,
                     0,
                     DEFAULT_CHARSET,
@@ -112,7 +120,11 @@ fn rasterize(lines: &[Line], right_align: bool, opacity: f32) -> Option<(Vec<u8>
         let mut y = pad;
         for ((l, f), sz) in lines.iter().zip(&fonts).zip(&sizes) {
             let old = SelectObject(dc, HGDIOBJ(f.0));
-            let x = if right_align { width - pad - sz.cx } else { pad };
+            let x = match align {
+                Align::Left => pad,
+                Align::Center => (width - sz.cx) / 2,
+                Align::Right => width - pad - sz.cx,
+            };
             let _ = TextOutW(dc, x, y, &l.text[..l.text.len() - 1]);
             SelectObject(dc, old);
             y += sz.cy;
@@ -135,7 +147,7 @@ fn rasterize(lines: &[Line], right_align: bool, opacity: f32) -> Option<(Vec<u8>
         let off = (pad / 3).max(1) as usize;
         let r = (pad / 2).max(1) as isize;
         let mut shadow = vec![0f32; w * h];
-        for yy in 0..h {
+        for yy in (0..h).filter(|_| cfg.shadow) {
             for xx in 0..w {
                 let mut acc = 0.0;
                 let mut n = 0.0;
@@ -149,7 +161,7 @@ fn rasterize(lines: &[Line], right_align: bool, opacity: f32) -> Option<(Vec<u8>
                         n += 1.0;
                     }
                 }
-                shadow[yy * w + xx] = acc / n * 0.55;
+                shadow[yy * w + xx] = acc / n * cfg.shadow_strength;
             }
         }
 
@@ -157,11 +169,10 @@ fn rasterize(lines: &[Line], right_align: bool, opacity: f32) -> Option<(Vec<u8>
         for i in 0..w * h {
             let a_text = mask[i] * opacity;
             let a = a_text + shadow[i] * opacity * (1.0 - a_text);
-            // Premultiplied: white text over a black shadow.
-            let c = (a_text * 255.0).round() as u8;
-            out[i * 4] = c;
-            out[i * 4 + 1] = c;
-            out[i * 4 + 2] = c;
+            // Premultiplied: coloured text over a black shadow.
+            for (ch, &c) in cfg.color.iter().enumerate() {
+                out[i * 4 + ch] = (a_text * f32::from(c)).round() as u8;
+            }
             out[i * 4 + 3] = (a.min(1.0) * 255.0).round() as u8;
         }
         Some((out, width as u32, height as u32))
@@ -176,12 +187,18 @@ fn wide(s: &str) -> Vec<u16> {
 pub fn build(presenter: &Presenter, cfg: &ClockConfig, size: Size) -> Option<Overlay> {
     let (time, date) = clock_lines(local_time(), cfg);
     let time_px = ((size.height as f32) * 0.085 * cfg.scale).round().max(12.0) as i32;
-    let mut lines = vec![Line { text: wide(&time), px: time_px, weight: 300 }];
+    let weight = i32::from(cfg.weight);
+    let mut lines = vec![Line { text: wide(&time), px: time_px, weight }];
     if let Some(d) = date {
-        lines.push(Line { text: wide(&d), px: (time_px as f32 * 0.3).round().max(10.0) as i32, weight: 400 });
+        let px = (time_px as f32 * 0.3).round().max(10.0) as i32;
+        lines.push(Line { text: wide(&d), px, weight: (weight + 100).min(900) });
     }
-    let right = matches!(cfg.position, Corner::TopRight | Corner::BottomRight);
-    let (pixels, w, h) = rasterize(&lines, right, cfg.opacity)?;
+    let align = match cfg.position {
+        Corner::TopRight | Corner::BottomRight => Align::Right,
+        Corner::Center => Align::Center,
+        Corner::TopLeft | Corner::BottomLeft => Align::Left,
+    };
+    let (pixels, w, h) = rasterize(&lines, align, cfg)?;
 
     let (sw, sh) = (size.width as i32, size.height as i32);
     let margin_x = sw / 30;
