@@ -113,11 +113,36 @@ pub struct ClockConfig {
     pub scale: f32,
     /// Text opacity, 0.2 to 1.0.
     pub opacity: f32,
+    /// Font family name, any font installed on the system.
+    pub font: String,
+    /// Weight of the time, 100 (thin) to 900 (black). The date uses
+    /// a slightly heavier weight so it stays readable when small.
+    pub weight: u16,
+    pub italic: bool,
+    /// Text colour, RGB.
+    pub color: [u8; 3],
+    /// A soft drop shadow behind the text.
+    pub shadow: bool,
+    /// Shadow darkness, 0.1 to 1.0.
+    pub shadow_strength: f32,
 }
 
 impl Default for ClockConfig {
     fn default() -> Self {
-        Self { enabled: true, hour_24: true, show_date: true, position: Corner::TopRight, scale: 1.0, opacity: 0.9 }
+        Self {
+            enabled: true,
+            hour_24: true,
+            show_date: true,
+            position: Corner::TopRight,
+            scale: 1.0,
+            opacity: 0.9,
+            font: "Segoe UI".into(),
+            weight: 300,
+            italic: false,
+            color: [255, 255, 255],
+            shadow: true,
+            shadow_strength: 0.55,
+        }
     }
 }
 
@@ -291,6 +316,13 @@ impl Config {
         let c = &mut self.widgets.clock;
         c.scale = if c.scale.is_finite() { c.scale.clamp(0.5, 2.0) } else { 1.0 };
         c.opacity = if c.opacity.is_finite() { c.opacity.clamp(0.2, 1.0) } else { 0.9 };
+        c.weight = c.weight.clamp(100, 900);
+        c.shadow_strength = if c.shadow_strength.is_finite() { c.shadow_strength.clamp(0.1, 1.0) } else { 0.55 };
+        // A GDI face name is at most 31 characters.
+        c.font = c.font.trim().chars().take(31).collect();
+        if c.font.is_empty() {
+            c.font = "Segoe UI".into();
+        }
         let v = &mut self.widgets.visualiser;
         let fix = |x: f32, lo: f32, hi: f32, d: f32| if x.is_finite() { x.clamp(lo, hi) } else { d };
         v.bars = v.bars.clamp(8, 128);
@@ -307,6 +339,18 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clock_style_parses_and_falls_back() {
+        let cfg =
+            Config::from_toml("[widgets.clock]\nfont = \"  \"\nweight = 5000\nshadow = false\ncolor = [255, 200, 0]\n")
+                .unwrap();
+        let c = &cfg.widgets.clock;
+        assert_eq!(c.font, "Segoe UI");
+        assert_eq!(c.weight, 900);
+        assert!(!c.shadow);
+        assert_eq!(c.color, [255, 200, 0]);
+    }
 
     #[test]
     fn visualiser_config_parses_and_clamps() {

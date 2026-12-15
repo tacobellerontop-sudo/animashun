@@ -72,6 +72,12 @@ show_date = true
 position = "top-right"          # top-left | top-right | bottom-left | bottom-right | center
 scale = 1.0
 opacity = 0.9
+font = "Segoe UI"               # any installed font
+weight = 300                    # 100 thin ... 900 black
+italic = false
+color = [255, 255, 255]
+shadow = true
+shadow_strength = 0.55
 
 [widgets.visualiser]
 enabled = false

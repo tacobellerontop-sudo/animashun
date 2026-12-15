@@ -8,6 +8,8 @@
 #[cfg(windows)]
 mod app;
 #[cfg(windows)]
+mod fonts;
+#[cfg(windows)]
 mod thumbs;
 
 #[cfg(windows)]

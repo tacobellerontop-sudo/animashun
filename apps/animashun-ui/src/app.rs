@@ -88,6 +88,9 @@ pub struct Settings {
     new_rule: String,
     new_rule_action: AppAction,
     selected: Option<usize>,
+    /// Installed fonts, listed the first time the Widgets tab opens.
+    fonts: Option<Vec<String>>,
+    font_filter: String,
     /// The sample wallpapers shipped next to the app.
     bundled: Vec<PathBuf>,
     infos: HashMap<PathBuf, Info>,
@@ -113,6 +116,8 @@ impl Settings {
             new_rule: String::new(),
             new_rule_action: AppAction::Pause,
             selected: None,
+            fonts: None,
+            font_filter: String::new(),
             bundled: bundled_wallpapers(),
             infos: HashMap::new(),
             thumbs: Thumbnails::new(ctx),
@@ -231,14 +236,14 @@ impl Settings {
                         let info = self.info(p);
                         self.thumbnail(ui, &info, egui::vec2(96.0, 54.0));
                         ui.vertical(|ui| {
-                            ui.label(RichText::new(&m.id).strong());
+                            ui.add(egui::Label::new(RichText::new(&m.id).strong()).extend());
                             ui.label(&info.title);
                         });
                     }
                     None => {
                         ui.label("");
                         ui.vertical(|ui| {
-                            ui.label(RichText::new(&m.id).strong());
+                            ui.add(egui::Label::new(RichText::new(&m.id).strong()).extend());
                             ui.label(RichText::new("No wallpaper").weak());
                         });
                     }
@@ -323,48 +328,57 @@ impl Settings {
         // Every wallpaper in the library as a card; click one to select it.
         ui.add_space(6.0);
         let card = egui::vec2(160.0, 90.0);
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                for (i, path) in items.iter().enumerate() {
-                    let info = self.info(path);
-                    let selected = self.selected == Some(i);
-                    let response = ui
-                        .vertical(|ui| {
-                            ui.set_width(card.x);
-                            self.thumbnail(ui, &info, card);
-                            ui.add(egui::Label::new(RichText::new(&info.title).strong()).truncate());
-                            let kind = if i < builtin {
-                                format!("{} · built-in", info.kind_label())
-                            } else {
-                                info.kind_label().to_owned()
-                            };
-                            ui.label(RichText::new(kind).weak().small());
-                        })
-                        .response
-                        .interact(egui::Sense::click());
-                    if selected {
-                        ui.painter().rect_stroke(
-                            response.rect.expand(3.0),
-                            4.0,
-                            ui.visuals().selection.stroke,
-                            egui::StrokeKind::Outside,
-                        );
+        // Lay the cards out in as many columns as fit, then wrap onto new
+        // rows; the whole tab scrolls vertically.
+        let gap = ui.spacing().item_spacing.x + 8.0;
+        let columns = (((ui.available_width() + gap) / (card.x + gap)).floor() as usize).max(1);
+        {
+            for (row, chunk) in items.chunks(columns).enumerate() {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    for (col, path) in chunk.iter().enumerate() {
+                        let i = row * columns + col;
+                        let info = self.info(path);
+                        let selected = self.selected == Some(i);
+                        let response = ui
+                            .vertical(|ui| {
+                                ui.set_width(card.x);
+                                self.thumbnail(ui, &info, card);
+                                ui.add(egui::Label::new(RichText::new(&info.title).strong()).truncate());
+                                let kind = if i < builtin {
+                                    format!("{} · built-in", info.kind_label())
+                                } else {
+                                    info.kind_label().to_owned()
+                                };
+                                ui.label(RichText::new(kind).weak().small());
+                            })
+                            .response
+                            .interact(egui::Sense::click());
+                        if selected {
+                            ui.painter().rect_stroke(
+                                response.rect.expand(3.0),
+                                4.0,
+                                ui.visuals().selection.stroke,
+                                egui::StrokeKind::Outside,
+                            );
+                        }
+                        if response.clicked() {
+                            self.selected = Some(i);
+                        }
+                        if response.double_clicked() && info.ok {
+                            action = Some((path.clone(), None));
+                        }
                     }
-                    if response.clicked() {
-                        self.selected = Some(i);
-                    }
-                    if response.double_clicked() && info.ok {
-                        action = Some((path.clone(), None));
-                    }
-                }
-            });
+                });
+                ui.add_space(6.0);
+            }
             if items.is_empty() {
                 ui.label(
                     RichText::new("Your library is empty. Add a picture, video, GIF or shader, or a package folder.")
                         .weak(),
                 );
             }
-        });
+        }
         if let Some(i) = remove {
             self.config.library.items.remove(i);
             self.selected = None;
@@ -467,26 +481,101 @@ impl Settings {
     }
 
     fn widgets_tab(&mut self, ui: &mut egui::Ui) {
+        if self.fonts.is_none() {
+            self.fonts = Some(crate::fonts::installed());
+        }
+        let fonts = self.fonts.as_deref().unwrap_or_default();
         let c = &mut self.config.widgets.clock;
         ui.heading("Clock and date");
         ui.checkbox(&mut c.enabled, "Show a clock on the wallpaper");
         ui.add_enabled_ui(c.enabled, |ui| {
-            ui.checkbox(&mut c.hour_24, "24-hour time");
-            ui.checkbox(&mut c.show_date, "Show the date under the time");
-            ui.horizontal(|ui| {
-                ui.label("Position:");
-                for (corner, label) in [
-                    (Corner::TopLeft, "top left"),
-                    (Corner::TopRight, "top right"),
-                    (Corner::BottomLeft, "bottom left"),
-                    (Corner::BottomRight, "bottom right"),
-                    (Corner::Center, "center"),
-                ] {
-                    ui.radio_value(&mut c.position, corner, label);
-                }
+            egui::Grid::new("clock").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+                ui.label("Format");
+                ui.horizontal_wrapped(|ui| {
+                    ui.checkbox(&mut c.hour_24, "24-hour time");
+                    ui.checkbox(&mut c.show_date, "show the date");
+                });
+                ui.end_row();
+                ui.label("Position");
+                ui.horizontal_wrapped(|ui| {
+                    for (corner, label) in [
+                        (Corner::TopLeft, "top left"),
+                        (Corner::TopRight, "top right"),
+                        (Corner::BottomLeft, "bottom left"),
+                        (Corner::BottomRight, "bottom right"),
+                        (Corner::Center, "center"),
+                    ] {
+                        ui.radio_value(&mut c.position, corner, label);
+                    }
+                });
+                ui.end_row();
+                ui.label("Font");
+                ui.horizontal(|ui| {
+                    egui::ComboBox::from_id_salt("clock-font")
+                        .selected_text(c.font.as_str())
+                        .width(220.0)
+                        .height(320.0)
+                        .show_ui(ui, |ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.font_filter)
+                                    .hint_text("Search fonts")
+                                    .desired_width(200.0),
+                            );
+                            let filter = self.font_filter.to_lowercase();
+                            for name in fonts.iter().filter(|n| n.to_lowercase().contains(&filter)) {
+                                ui.selectable_value(&mut c.font, name.clone(), name);
+                            }
+                        });
+                    ui.checkbox(&mut c.italic, "italic");
+                });
+                ui.end_row();
+                ui.label("Weight");
+                let names = |w: f64, _| {
+                    match w as u16 {
+                        ..=150 => "thin",
+                        151..=250 => "extra light",
+                        251..=350 => "light",
+                        351..=450 => "regular",
+                        451..=550 => "medium",
+                        551..=650 => "semibold",
+                        651..=750 => "bold",
+                        751..=850 => "extra bold",
+                        _ => "black",
+                    }
+                    .to_owned()
+                };
+                ui.add(egui::Slider::new(&mut c.weight, 100..=900).step_by(100.0).custom_formatter(names));
+                ui.end_row();
+                ui.label("Colour");
+                ui.horizontal(|ui| {
+                    ui.color_edit_button_srgb(&mut c.color);
+                    if ui.small_button("white").clicked() {
+                        c.color = [255, 255, 255];
+                    }
+                });
+                ui.end_row();
+                ui.label("Shadow");
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut c.shadow, "");
+                    ui.add_enabled(c.shadow, egui::Slider::new(&mut c.shadow_strength, 0.1..=1.0).text("darkness"));
+                });
+                ui.end_row();
+                ui.label("Size");
+                ui.add(egui::Slider::new(&mut c.scale, 0.5..=2.0));
+                ui.end_row();
+                ui.label("Opacity");
+                ui.add(egui::Slider::new(&mut c.opacity, 0.2..=1.0));
+                ui.end_row();
             });
-            ui.add(egui::Slider::new(&mut c.scale, 0.5..=2.0).text("Size"));
-            ui.add(egui::Slider::new(&mut c.opacity, 0.2..=1.0).text("Opacity"));
+            if ui.button("Reset clock style").clicked() {
+                *c = animashun_core::config::ClockConfig {
+                    enabled: true,
+                    hour_24: c.hour_24,
+                    show_date: c.show_date,
+                    position: c.position,
+                    ..Default::default()
+                };
+            }
         });
         ui.label(
             RichText::new("The clock is redrawn once a minute and not at all while the wallpaper is paused.").weak(),
@@ -626,19 +715,22 @@ impl eframe::App for Settings {
 
         egui::Frame::central_panel(ui.style()).show(ui, |ui| {
             self.header(ui);
-            match self.tab {
-                Tab::Wallpapers => self.wallpapers_tab(ui),
-                Tab::Performance => self.performance_tab(ui),
-                Tab::Pausing => self.pausing_tab(ui),
-                Tab::Widgets => {
-                    egui::ScrollArea::vertical().show(ui, |ui| self.widgets_tab(ui));
-                }
-            }
+            // Status messages sit above the content so they never scroll away.
             if let Some((msg, is_error)) = &self.message {
-                ui.add_space(8.0);
                 let color = if *is_error { Color32::from_rgb(220, 90, 90) } else { ui.visuals().weak_text_color() };
                 ui.label(RichText::new(msg).color(color));
+                ui.add_space(4.0);
             }
+            // Content is never wider than the window: it wraps and scrolls down.
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                ui.set_max_width(ui.available_width());
+                match self.tab {
+                    Tab::Wallpapers => self.wallpapers_tab(ui),
+                    Tab::Performance => self.performance_tab(ui),
+                    Tab::Pausing => self.pausing_tab(ui),
+                    Tab::Widgets => self.widgets_tab(ui),
+                }
+            });
         });
     }
 }
